@@ -1189,6 +1189,8 @@ export const ReaderView = ({
   return (
     <div
       className={chromeHidden ? 'reader-shell is-immersive' : 'reader-shell'}
+      data-sheet-open={panel ? 'true' : undefined}
+      data-popover-open={selection ? 'true' : undefined}
       data-format={book.format}
       data-ready={ready ? 'true' : 'false'}
       data-failed={failed ? 'true' : 'false'}

@@ -2196,6 +2196,14 @@ body:has(.player-bar) .shell {
     inset-inline: var(--hamesh-space-3);
     inline-size: auto;
   }
+
+  /* A sheet owns the bottom band: the floating pill would sit on its last
+     row (52 px measured on a 407 px phone). The sheet's own Close button
+     stays reachable, so the pill is redundant while one is open. */
+  .reader-shell[data-sheet-open="true"] .reader-pill,
+  .reader-shell[data-popover-open="true"] .reader-pill {
+    display: none;
+  }
 }
 
 /* Touch devices: thumb-sized targets for the controls people tap most. */
@@ -3996,6 +4004,60 @@ body:has(.player-bar) .shell {
 .reader-shell.is-immersive .reader-pill,
 .reader-shell.is-immersive .reader-seek-pop {
   display: none;
+}
+
+/* Touch: the pill wraps into a tools row and a turn row so every control
+   reaches the 44 px target (36-40 px controls and 24 px swatches were
+   measured on the 407 px phone). The stage's reserved lane grows with the
+   taller pill. */
+@media (pointer: coarse) {
+  .reader-pill .reader-action {
+    inline-size: 2.75rem;
+    min-block-size: 2.75rem;
+  }
+
+  .reader-pill .reader-turn,
+  .pill-progress {
+    block-size: 2.75rem;
+    min-block-size: 2.75rem;
+    min-inline-size: 2.75rem;
+  }
+
+  /* Tools above, page turns nearest the thumb. The DOM order is unchanged so
+     screen readers keep the turn controls first. */
+  .reader-pill .reader-action {
+    order: 1;
+  }
+
+  .pill-turns {
+    order: 2;
+  }
+
+  .reader-pill .pill-divider {
+    display: none;
+  }
+
+  .reader-shell .reader-stage {
+    padding-block-end: 7.75rem;
+  }
+
+  /* The swatch circle stays 24 px: the background is clipped to the content
+     box inside a 44 px transparent button. */
+  .selection-popover .color-swatch {
+    inline-size: 2.75rem;
+    block-size: 2.75rem;
+    padding: 0.625rem;
+    border: 0;
+    background-clip: content-box;
+  }
+
+  .selection-popover .reader-action {
+    min-block-size: 2.75rem;
+  }
+
+  .selection-popover .text-button {
+    min-inline-size: 2.75rem;
+  }
 }
 
 /* ===== Direction 1 settings page =================================== */

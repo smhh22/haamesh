@@ -7,10 +7,11 @@
  */
 import { sha256Hex } from '@hamesh/engine';
 import type { BookFormat, BookRecord } from '@hamesh/storage';
+import { replaceGroupOrderEntry } from '../library/groups';
 import { useLibraryStore } from '../stores/libraryStore';
 import { isTauriRuntime } from './dataStore';
 import { importBookFile } from './importBook';
-import { deletePersistedBook, persistBook } from './libraryPersistence';
+import { deletePersistedBook, persistBook, persistGroup } from './libraryPersistence';
 
 export type LinkImportErrorCode =
   | 'URL_INVALID'
@@ -387,9 +388,21 @@ export const materializePendingBook = async (
     groupId: book.groupId,
     category: book.category,
     tags: book.tags,
+    // Keep the shelf position: date-ordered views would otherwise append it.
+    addedAt: book.addedAt,
   };
   useLibraryStore.getState().addBook(record);
   await persistBook(record, imported.file, imported.cover);
+  if (record.groupId) {
+    const group = useLibraryStore.getState().groups.find((item) => item.id === record.groupId);
+    if (group) {
+      await persistGroup({
+        ...group,
+        order: replaceGroupOrderEntry(group.order, book.id, record.id),
+        updatedAt: Date.now(),
+      });
+    }
+  }
   // The pending record is replaced by the content-addressed one; the
   // tombstone keeps other devices from resurrecting the placeholder.
   await deletePersistedBook(book);

@@ -12,7 +12,9 @@ import {
   orderMembers,
   orderSubgroups,
   planGroupDeletion,
+  planGroupRecategorization,
   reorderBefore,
+  replaceGroupOrderEntry,
   subtreeBooks,
   subtreeGroupIds,
   topLevelGroups,
@@ -84,7 +86,18 @@ describe('matchGroupsByName', () => {
 describe('reorderBefore', () => {
   it('moves the dragged id before the target', () => {
     expect(reorderBefore(['a', 'b', 'c'], 'c', 'a')).toEqual(['c', 'a', 'b']);
-    expect(reorderBefore(['a', 'b', 'c'], 'a', 'c')).toEqual(['b', 'c', 'a']);
+    expect(reorderBefore(['a', 'b', 'c'], 'a', 'c')).toEqual(['b', 'a', 'c']);
+  });
+
+  it('keeps an id that is already immediately before the target in place', () => {
+    expect(reorderBefore(['a', 'b'], 'a', 'b')).toEqual(['a', 'b']);
+    expect(reorderBefore(['a', 'b'], 'b', 'a')).toEqual(['b', 'a']);
+  });
+
+  it('preserves every id and the relative order of the others', () => {
+    const order = ['a', 'b', 'c', 'd', 'e'];
+    expect(reorderBefore(order, 'b', 'd')).toEqual(['a', 'c', 'b', 'd', 'e']);
+    expect(reorderBefore(order, 'd', 'b')).toEqual(['a', 'd', 'b', 'c', 'e']);
   });
 
   it('is a no-op for identical or unknown ids', () => {
@@ -196,5 +209,65 @@ describe('nested groups (ADR-0027)', () => {
     expect(planGroupDeletion(tree, books, 'root', 'only-group').moveBooks).toEqual([
       { id: 'in-root', groupId: null },
     ]);
+  });
+});
+
+describe('planGroupRecategorization', () => {
+  const group = (id: string, category: string | null): BookGroupRecord => ({
+    id,
+    name: id,
+    category,
+    parentId: null,
+    order: [],
+    createdAt: 1,
+    updatedAt: 1,
+  });
+
+  it('renames every group inside the category subtree', () => {
+    const groups = [group('g1', 'A/B'), group('g2', 'A'), group('g3', 'C')];
+    const moves = planGroupRecategorization(
+      groups,
+      (category) => category === 'A' || category.startsWith('A/'),
+      (category) => `D${category.slice(1)}`,
+    );
+    expect(moves.map((move) => [move.group.id, move.category])).toEqual([
+      ['g1', 'D/B'],
+      ['g2', 'D'],
+    ]);
+  });
+
+  it('clears the category when the subtree is deleted', () => {
+    const groups = [group('g1', 'A/B'), group('g2', 'C')];
+    const moves = planGroupRecategorization(
+      groups,
+      (category) => category === 'A' || category.startsWith('A/'),
+      () => null,
+    );
+    expect(moves).toEqual([{ group: groups[0], category: null }]);
+  });
+
+  it('leaves groups outside the subtree and uncategorized groups alone', () => {
+    const groups = [group('g1', 'C'), group('g2', null)];
+    expect(
+      planGroupRecategorization(
+        groups,
+        (category) => category === 'A',
+        () => null,
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe('replaceGroupOrderEntry', () => {
+  it('replaces the pending id in place', () => {
+    expect(replaceGroupOrderEntry(['a', 'pending', 'b'], 'pending', 'hash')).toEqual([
+      'a',
+      'hash',
+      'b',
+    ]);
+  });
+
+  it('appends when the pending id is not ordered yet', () => {
+    expect(replaceGroupOrderEntry(['a', 'b'], 'pending', 'hash')).toEqual(['a', 'b', 'hash']);
   });
 });

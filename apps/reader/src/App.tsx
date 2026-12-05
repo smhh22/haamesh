@@ -61,6 +61,7 @@ import {
   orderMembers,
   orderSubgroups,
   planGroupDeletion,
+  planGroupRecategorization,
   reorderBefore,
   subtreeBooks,
   withOrderId,
@@ -578,6 +579,8 @@ export const App = () => {
     }
   };
   const reorderGroupMembers = (group: BookGroupRecord, draggedId: string, targetId: string) => {
+    // Always persist against the full order: a filter can hide members, and
+    // their slots must survive the drag.
     const next = reorderBefore(group.order, draggedId, targetId);
     if (next) void persistGroup({ ...group, order: next, updatedAt: Date.now() });
   };
@@ -1041,6 +1044,15 @@ export const App = () => {
       updateBook(book.id, organization);
       void persistBookOrganization(book, organization);
     }
+    // Groups carry their category too (ADR-0025), so they move with the
+    // subtree instead of keeping a path that no longer exists.
+    for (const move of planGroupRecategorization(
+      groups,
+      (category) => isCategoryInSubtree(category, from),
+      moved,
+    )) {
+      void persistGroup({ ...move.group, category: move.category, updatedAt: Date.now() });
+    }
     for (const extra of extraCategories) {
       if (!isCategoryInSubtree(extra, from)) continue;
       renameExtraCategory(extra, moved(extra));
@@ -1055,6 +1067,13 @@ export const App = () => {
       const organization = { category: null, tags: book.tags };
       updateBook(book.id, organization);
       void persistBookOrganization(book, organization);
+    }
+    for (const move of planGroupRecategorization(
+      groups,
+      (category) => isCategoryInSubtree(category, path),
+      () => null,
+    )) {
+      void persistGroup({ ...move.group, category: null, updatedAt: Date.now() });
     }
     for (const extra of extraCategories) {
       if (isCategoryInSubtree(extra, path)) removeExtraCategory(extra);

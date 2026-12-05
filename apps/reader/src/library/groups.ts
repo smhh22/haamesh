@@ -243,6 +243,44 @@ export const reorderBefore = (
   const to = members.indexOf(targetId);
   if (from === -1 || to === -1 || from === to) return null;
   const [moved] = members.splice(from, 1);
-  members.splice(to, 0, moved ?? draggedId);
+  // Removing the dragged id shifts the target one slot left when the move is
+  // downward, so insert at the target's post-removal index.
+  members.splice(from < to ? to - 1 : to, 0, moved ?? draggedId);
   return members;
+};
+
+export interface GroupCategoryMove {
+  group: BookGroupRecord;
+  category: string | null;
+}
+
+/**
+ * A pending link is replaced by the content-addressed record on
+ * materialization; keep its slot in the group order by substituting the id in
+ * place instead of appending (ADR-0026).
+ */
+export const replaceGroupOrderEntry = (
+  order: readonly string[],
+  fromId: string,
+  toId: string,
+): string[] =>
+  order.includes(fromId) ? order.map((id) => (id === fromId ? toId : id)) : [...order, toId];
+
+/**
+ * ADR-0025: a group stores its category too, so renaming or deleting a
+ * category subtree must move every group inside it. Returns only the groups
+ * that change; the caller persists each one (`category` is a synced field).
+ */
+export const planGroupRecategorization = (
+  groups: readonly BookGroupRecord[],
+  isInside: (category: string) => boolean,
+  map: (category: string) => string | null,
+): GroupCategoryMove[] => {
+  const moves: GroupCategoryMove[] = [];
+  for (const group of groups) {
+    if (!group.category || !isInside(group.category)) continue;
+    const category = map(group.category);
+    if (category !== group.category) moves.push({ group, category });
+  }
+  return moves;
 };

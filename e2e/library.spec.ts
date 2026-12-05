@@ -2207,7 +2207,9 @@ test('reorders group members with a grip long-press on touch (ADR-0025)', async 
       .evaluateAll((nodes) => nodes.map((node) => node.textContent ?? ''));
   await expect.poll(titles).toEqual(['Sample Book', 'نمونه کتاب']);
 
-  // Long-press the first row's grip, drag it over the second row, release.
+  // Long-press the second row's grip, drag it over the first row, release.
+  // (Dragging the first row down onto the second would be a no-op: it is
+  // already before it.)
   await page.evaluate(() => {
     const fire = (element: Element, type: string, clientY: number) =>
       element.dispatchEvent(
@@ -2225,10 +2227,10 @@ test('reorders group members with a grip long-press on touch (ADR-0025)', async 
     const first = grips[0]?.getBoundingClientRect();
     const second = grips[1]?.getBoundingClientRect();
     if (!first || !second) throw new Error('grips missing');
-    const grip = grips[0] as HTMLElement;
-    fire(grip, 'pointerdown', first.top + first.height / 2);
-    window.setTimeout(() => fire(grip, 'pointermove', second.top + second.height / 2), 350);
-    window.setTimeout(() => fire(grip, 'pointerup', second.top + second.height / 2), 500);
+    const grip = grips[1] as HTMLElement;
+    fire(grip, 'pointerdown', second.top + second.height / 2);
+    window.setTimeout(() => fire(grip, 'pointermove', first.top + first.height / 2), 350);
+    window.setTimeout(() => fire(grip, 'pointerup', first.top + first.height / 2), 500);
   });
 
   // The dragged row lands before the hovered row, and the order persists.

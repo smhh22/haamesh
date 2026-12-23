@@ -4,7 +4,12 @@ import { useDialogFocus } from '../hooks/useDialogFocus';
 import { readAppProxy, saveAppProxy } from '../services/httpFetch';
 import { readLinkSizeCapMb, saveLinkSizeCapMb } from '../services/linkImport';
 import { formatStartupRun, readLastStartupRun } from '../services/startupTrace';
-import { checkForUpdate, installUpdate, supportsInAppUpdate } from '../services/updater';
+import {
+  checkForUpdate,
+  installUpdate,
+  supportsInAppUpdate,
+  UpdateError,
+} from '../services/updater';
 import { type PdfSpread, useReaderSettings } from '../stores/readerSettingsStore';
 import { type UiTheme, useUiStore } from '../stores/uiStore';
 import { MarkdownView } from './MarkdownView';
@@ -169,9 +174,19 @@ const UpdatesSection = () => {
     setInstalling(true);
     setUpdateMessage('');
     try {
-      await installUpdate(pendingUpdate.version);
+      const outcome = await installUpdate(pendingUpdate.version);
+      if (outcome === 'prompt') {
+        setUpdateMessage(t('update.installPrompt'));
+        setInstalling(false);
+      }
     } catch (error) {
-      setUpdateMessage(error instanceof Error ? error.message : String(error));
+      if (error instanceof UpdateError) {
+        setUpdateMessage(
+          t(`update.errors.${error.code}`, { defaultValue: t('update.errors.install_failed') }),
+        );
+      } else {
+        setUpdateMessage(error instanceof Error ? error.message : String(error));
+      }
       setInstalling(false);
     }
   };

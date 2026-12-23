@@ -11,7 +11,7 @@ vi.mock('@tauri-apps/api/app', () => ({ getVersion: async () => '1.0.0' }));
 vi.mock('@tauri-apps/plugin-updater', () => ({ check }));
 vi.mock('@tauri-apps/plugin-process', () => ({ relaunch: vi.fn() }));
 
-import { checkForUpdate, installUpdate } from './updater';
+import { checkForUpdate, installUpdate, UpdateError } from './updater';
 
 const PROXY = 'socks5h://127.0.0.1:2080';
 
@@ -60,5 +60,43 @@ describe('updater proxy', () => {
       'install_deb_update',
       expect.objectContaining({ proxy: PROXY }),
     );
+  });
+
+  it('checks Android updates from latest.json and hands installation to the native command', async () => {
+    localStorage.setItem('hamesh.network.proxy', PROXY);
+    const body = Array.from(
+      new TextEncoder().encode(JSON.stringify({ version: '9.9.9', notes: 'notes' })),
+    );
+    invoke.mockImplementation(async (command: string) => {
+      if (command === 'install_kind') return 'android';
+      if (command === 'http_request') return { status: 200, body };
+      if (command === 'android_update_install') return { ok: true, code: null };
+      return null;
+    });
+
+    await expect(checkForUpdate()).resolves.toEqual({
+      status: 'available',
+      version: '9.9.9',
+      notes: 'notes',
+    });
+    await expect(installUpdate('9.9.9')).resolves.toBe('prompt');
+    expect(invoke).toHaveBeenCalledWith(
+      'android_update_install',
+      expect.objectContaining({ version: '9.9.9', proxy: PROXY }),
+    );
+  });
+
+  it('surfaces native Android installer error codes', async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === 'install_kind') return 'android';
+      if (command === 'android_update_install') return { ok: false, code: 'permission_required' };
+      return null;
+    });
+
+    await expect(installUpdate('9.9.9')).rejects.toMatchObject({
+      name: 'UpdateError',
+      code: 'permission_required',
+    });
+    await expect(installUpdate('9.9.9')).rejects.toBeInstanceOf(UpdateError);
   });
 });

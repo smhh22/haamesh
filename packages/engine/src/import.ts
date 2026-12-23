@@ -1,6 +1,7 @@
 import type { BookFormat, BookMetadata } from '@hamesh/core';
 import { makeBook } from 'foliate-js/view.js';
 import { parseBlob } from 'music-metadata';
+import { assertContainerSignature, assertSafeEpubDocuments } from './container';
 import { resolveBookDirection } from './direction';
 import { ImportError } from './error';
 import { sha256Hex } from './hash';
@@ -72,11 +73,24 @@ const importBookWithFormat = async (file: File, format: BookFormat): Promise<Imp
 
   const bytes = Uint8Array.from(new Uint8Array(await file.arrayBuffer()));
   const hash = await sha256Hex(bytes);
+  if (format === 'epub' || format === 'pdf') assertContainerSignature(format, bytes);
 
   let book: Awaited<ReturnType<typeof makeBook>>;
   try {
-    book = await makeBook(format === 'pdf' ? limitRangeReads(file) : file);
+    const parsed = await makeBook(format === 'pdf' ? limitRangeReads(file) : file);
+    try {
+      if (format === 'epub') assertSafeEpubDocuments(parsed);
+    } catch (cause) {
+      try {
+        parsed.destroy();
+      } catch {
+        // already failing
+      }
+      throw cause;
+    }
+    book = parsed;
   } catch (cause) {
+    if (cause instanceof ImportError) throw cause;
     throw new ImportError('PARSE_FAILED', 'Could not parse the book file.', { cause });
   }
 
@@ -113,6 +127,11 @@ const importBookWithFormat = async (file: File, format: BookFormat): Promise<Imp
 export const isPdfFile = (file: File): boolean =>
   file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
 
+export const isEpubFile = (file: File): boolean => {
+  const name = file.name.toLowerCase();
+  return name.endsWith('.epub') || file.type === 'application/epub+zip';
+};
+
 export const importEpub = (file: File): Promise<ImportedBook> => importBookWithFormat(file, 'epub');
 
 export const importPdf = (file: File): Promise<ImportedBook> => importBookWithFormat(file, 'pdf');
@@ -124,11 +143,18 @@ export const importPdf = (file: File): Promise<ImportedBook> => importBookWithFo
 export const importMarkdown = async (file: File): Promise<ImportedBook> =>
   importEpub(await convertMarkdownToEpub(file));
 
-/** Import an EPUB, PDF, or Markdown file, detected from type or extension. */
+/**
+ * Import an EPUB, PDF, or Markdown file, detected from type or extension.
+ * Unknown formats are rejected here instead of reaching makeBook, which would
+ * otherwise sniff and open unsupported containers (MOBI/FB2/CBZ).
+ */
 export const importBook = (file: File): Promise<ImportedBook> => {
   if (isPdfFile(file)) return importPdf(file);
   if (isMarkdownFile(file)) return importMarkdown(file);
-  return importEpub(file);
+  if (isEpubFile(file)) return importEpub(file);
+  return Promise.reject(
+    new ImportError('UNSUPPORTED_FORMAT', 'Only EPUB, PDF, and Markdown are supported.'),
+  );
 };
 
 /** Video containers Hāmesh imports (ADR-0023); keys are lowercase extensions. */

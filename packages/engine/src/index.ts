@@ -1,3 +1,10 @@
+export {
+  assertBookContainerFormat,
+  assertContainerSignature,
+  assertSafeEpubDocuments,
+  isPdfContainer,
+  isZipContainer,
+} from './container';
 export type { DirectionInput, PageProgression } from './direction';
 export { isRtlLanguage, resolveBookDirection } from './direction';
 export type { ImageMeasurer } from './imageScale';
@@ -11,6 +18,7 @@ export {
   importPdf,
   importVideo,
   isAudioFile,
+  isEpubFile,
   isPdfFile,
   isVideoFile,
   sha256Hex,
@@ -35,7 +43,7 @@ export {
 export type { TextProfile } from './pdfLanguage';
 export { profilePdfText } from './pdfLanguage';
 export { limitRangeReads, MAX_CONCURRENT_RANGE_READS } from './pdfRangeLimit';
-export { isSanitizableMediaType, sanitizeEpubHtml } from './sanitize';
+export { isSanitizableMediaType, type SanitizeOptions, sanitizeEpubHtml } from './sanitize';
 
 /** Placeholder for the foliate-js reader boundary; import is implemented. */
 export interface ReaderEngine {

@@ -1,6 +1,6 @@
 import { createTestEpub } from '@hamesh/test-fixtures';
 import { describe, expect, it } from 'vitest';
-import { importEpub } from './import';
+import { importBook, importEpub } from './import';
 
 const makeFile = (bytes = createTestEpub()): File =>
   new File([bytes], 'sample.epub', { type: 'application/epub+zip' });
@@ -30,5 +30,17 @@ describe('importEpub', () => {
   it('rejects an empty file', async () => {
     const empty = new File([], 'empty.epub', { type: 'application/epub+zip' });
     await expect(importEpub(empty)).rejects.toMatchObject({ code: 'INVALID_FILE' });
+  });
+
+  it('rejects a MOBI renamed as EPUB before makeBook can sniff it', async () => {
+    const bytes = new Uint8Array(68);
+    bytes.set(new TextEncoder().encode('BOOKMOBI'), 60);
+    const spoofed = new File([bytes], 'evi.epub', { type: 'application/epub+zip' });
+    await expect(importEpub(spoofed)).rejects.toMatchObject({ code: 'PARSE_FAILED' });
+  });
+
+  it('rejects unsupported formats instead of defaulting to EPUB', async () => {
+    const fb2 = new File(['<FictionBook/>'], 'book.fb2', { type: 'application/x-fictionbook+xml' });
+    await expect(importBook(fb2)).rejects.toMatchObject({ code: 'UNSUPPORTED_FORMAT' });
   });
 });

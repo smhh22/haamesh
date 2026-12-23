@@ -146,6 +146,45 @@ describe('sanitizeEpubHtml hardening', () => {
   });
 });
 
+describe('sanitizeEpubHtml URL policy', () => {
+  it('strips C0-obfuscated schemes and data documents', () => {
+    const clean = sanitizeEpubHtml(
+      '<html><body><a href="\u0001javascript:alert(1)">a</a><a href="\u0007vbscript:x">b</a><img src="data:image/svg+xml;base64,PHN2Zz4="/><img src="data:application/xhtml+xml;base64,PHg="/></body></html>',
+    );
+    expect(clean).not.toContain('javascript:');
+    expect(clean).not.toContain('vbscript:');
+    expect(clean).not.toContain('data:image/svg+xml');
+    expect(clean).not.toContain('data:application/xhtml+xml');
+  });
+
+  it('keeps relative, fragment, blob, and raster data image URLs but drops remote URLs', () => {
+    const clean = sanitizeEpubHtml(
+      '<html><body><a href="../chapter.xhtml#s2">in</a><a href="https://evil.example/x">out</a><img src="blob:https://app/1"/><img src="data:image/png;base64,AAAA"/><img srcset="pic.png 1x, https://evil.example/x.png 2x"/></body></html>',
+    );
+    expect(clean).toContain('../chapter.xhtml#s2');
+    expect(clean).toContain('blob:https://app/1');
+    expect(clean).toContain('data:image/png;base64,AAAA');
+    expect(clean).not.toContain('evil.example');
+    expect(clean).not.toContain('srcset');
+  });
+
+  it('removes xml:base and unsafe inline style URLs', () => {
+    const clean = sanitizeEpubHtml(
+      '<html><body xml:base="https://evil.example/"><p style="background:url(javascript:alert(1))">a</p><p style="background:url(blob:https://app/x)">b</p></body></html>',
+    );
+    expect(clean).not.toContain('xml:base');
+    expect(clean).not.toContain('javascript:');
+    expect(clean).toContain('blob:https://app/x');
+  });
+
+  it('injects the expanded deny directives', () => {
+    const clean = sanitizeEpubHtml('<html><body>x</body></html>');
+    expect(clean).toContain("object-src 'none'");
+    expect(clean).toContain("base-uri 'none'");
+    expect(clean).toContain("form-action 'none'");
+  });
+});
+
 describe('isSanitizableMediaType', () => {
   it('normalizes parameters and casing, including SVG', () => {
     expect(isSanitizableMediaType('application/xhtml+xml; charset=utf-8')).toBe(true);

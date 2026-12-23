@@ -33,4 +33,11 @@ describe('Tauri CSP', () => {
     // No broad origins: the media server is the only remote source.
     expect(csp).toMatch(/media-src[^;]*;/);
   });
+
+  it('pins the shell deny directives for the desktop boundary', () => {
+    expect(csp).toMatch(/(?:^|;)\s*object-src\s+'none'(?:;|$)/);
+    expect(csp).toMatch(/(?:^|;)\s*base-uri\s+'none'(?:;|$)/);
+    expect(csp).toMatch(/(?:^|;)\s*form-action\s+'none'(?:;|$)/);
+    expect(csp).toMatch(/(?:^|;)\s*script-src\s+'self'(?:;|$)/);
+  });
 });

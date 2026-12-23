@@ -4,7 +4,7 @@
  * validation); this module speaks paths below the configured remote base and
  * reconnects once when the server has closed a cached session.
  */
-import type { FolderFs } from '@hamesh/sync';
+import { type FolderFs, ProviderError } from '@hamesh/sync';
 import { isTauriRuntime } from './dataStore';
 
 const invokeFs = async <T>(command: string, args: Record<string, unknown>): Promise<T> => {
@@ -80,22 +80,42 @@ export const createSftpFs = (connection: SftpConnection): FolderFs => {
     }
   };
 
+  const mapError = (error: unknown): Error => {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/permission denied|auth(?:entication)?\b/i.test(message)) {
+      return new ProviderError(message, 'AUTH_FAILED');
+    }
+    if (/no such file|not found|enoent/i.test(message)) {
+      return new ProviderError(message, 'NOT_FOUND');
+    }
+    if (
+      /session|closed|connection|reset|broken pipe|unexpected eof|timeout|refused|unreachable/i.test(
+        message,
+      )
+    ) {
+      return new ProviderError(message, 'NETWORK');
+    }
+    return error instanceof Error ? error : new Error(message);
+  };
+
   const call = async <T>(run: (id: string) => Promise<T>): Promise<T> => {
     const id = session ?? (await open());
     try {
       return await run(id);
     } catch (error) {
-      if (!isClosedSession(error)) throw error;
+      if (!isClosedSession(error)) throw mapError(error);
       await invalidate();
-      return run(await open());
+      try {
+        return await run(await open());
+      } catch (retryError) {
+        throw mapError(retryError);
+      }
     }
   };
 
-  const base = connection.base.replace(/\/+$/, '');
-  const full = (relative: string): string => {
-    const clean = relative.replace(/^\/+/, '');
-    return clean ? `${base}/${clean}` : base || '/';
-  };
+  // Rust owns the base: commands receive paths relative to it and resolve
+  // them strictly below it. Never prepend the base here.
+  const full = (relative: string): string => relative.replace(/^\/+/, '');
 
   return {
     async readFile(relative) {
@@ -103,7 +123,7 @@ export const createSftpFs = (connection: SftpConnection): FolderFs => {
       const data = await call((id) =>
         invokeFs<number[] | null>('sftp_read', { session: id, path }),
       );
-      if (data === null) throw new Error(`ENOENT: ${relative}`);
+      if (data === null) throw new ProviderError(`ENOENT: ${relative}`, 'NOT_FOUND');
       return new Uint8Array(data);
     },
     /** Missing files resolve to null instead of throwing (saves a probe). */

@@ -25,16 +25,13 @@ export const pickSyncFolder = async (): Promise<string | null> => {
 
 /**
  * Re-establish the saved root after a restart (needed before fs commands).
- * The root is restored from Rust-side storage; older builds that only saved
- * the path in webview config adopt it once.
+ * Only the Rust-owned persisted root is used; a folder left in old webview
+ * config is re-picked through the native dialog once.
  */
-export const restoreSyncRoot = async (path: string): Promise<string | null> => {
+export const restoreSyncRoot = async (): Promise<string | null> => {
   if (!isTauriRuntime()) return null;
   try {
-    const restored = await invokeFs<string | null>('sync_restore_root', {});
-    if (restored) return restored;
-    if (!path) return null;
-    return await invokeFs<string | null>('sync_adopt_root', { path });
+    return await invokeFs<string | null>('sync_restore_root', {});
   } catch {
     return null;
   }

@@ -357,10 +357,24 @@
   },
   "update": {
     "available": "Hāmesh {{version}} is available.",
-    "install": "Install & restart",
+    "install": "Install update",
     "installing": "Installing…",
     "later": "Later",
-    "notes": "What's new"
+    "notes": "What's new",
+    "installPrompt": "Follow the system prompt to finish installing the update.",
+    "errors": {
+      "permission_required": "Allow Hāmesh to install apps in Android settings, then try again.",
+      "signature_mismatch": "This update is not signed by the same key as the installed app.",
+      "package_mismatch": "This update is for a different app.",
+      "invalid_apk": "The downloaded update file is not valid.",
+      "not_newer": "This update is not newer than the installed version.",
+      "invalid_version": "The update version is not valid.",
+      "download_failed": "The update download failed. Check your connection and proxy.",
+      "too_large": "The update file is larger than expected.",
+      "storage_failed": "Could not save the update file on this device.",
+      "install_failed": "Couldn't open the Android installer.",
+      "unsupported_platform": "In-app updates are not available for this install."
+    }
   },
   "settings": {
     "title": "Settings",

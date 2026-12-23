@@ -512,9 +512,13 @@ fn keychain_delete(key: String) -> Result<(), String> {
     }
 }
 
-/// Which package kind is running: AppImage, deb, rpm-family, Windows, or unknown.
+/// Which package kind is running: AppImage, deb, rpm-family, Windows, Android,
+/// or unknown.
 #[tauri::command]
 fn install_kind() -> String {
+    if cfg!(target_os = "android") {
+        return "android".into();
+    }
     if std::env::var_os("APPIMAGE").is_some() {
         return "appimage".into();
     }
@@ -911,9 +915,211 @@ fn link_cancel(state: tauri::State<'_, LinkDownloads>, token: String) -> Result<
     Ok(())
 }
 
+const ANDROID_UPDATE_MAX_BYTES: u64 = 300 * 1024 * 1024;
+
+/// Stable `major.minor.patch` only; release assets use this exact shape.
+fn parse_stable_version(value: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = value.strip_prefix('v').unwrap_or(value);
+    let mut parts = trimmed.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// Whitelisted release asset; the version is validated before this is called.
+fn android_apk_url(version: &str) -> String {
+    format!(
+        "https://github.com/smhh22/haamesh/releases/download/v{version}/Hamesh_{version}_universal.apk"
+    )
+}
+
+#[derive(serde::Serialize)]
+struct AndroidUpdateResult {
+    ok: bool,
+    code: Option<String>,
+}
+
+impl AndroidUpdateResult {
+    fn failure(code: &str) -> Self {
+        Self {
+            ok: false,
+            code: Some(code.to_string()),
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+struct AndroidUpdateState(tauri::plugin::PluginHandle<tauri::Wry>);
+
+#[cfg(target_os = "android")]
+#[derive(serde::Deserialize)]
+struct MobileInstallResponse {
+    ok: bool,
+    code: Option<String>,
+}
+
+/// Registers the app-local Kotlin installer plugin on Android. The Rust command
+/// verifies the version/URL/size; Kotlin verifies package name, signer, and
+/// versionCode against the installed app before opening the system installer.
+fn android_update_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::<tauri::Wry>::new("hamesh-android-update")
+        .setup(|app, api| {
+            #[cfg(target_os = "android")]
+            {
+                let handle = api.register_android_plugin("app.hamesh.reader", "UpdatePlugin")?;
+                app.manage(AndroidUpdateState(handle));
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                let _ = (app, api);
+            }
+            Ok(())
+        })
+        .build()
+}
+
+#[tauri::command]
+async fn android_update_install(
+    app: tauri::AppHandle,
+    version: String,
+    proxy: Option<String>,
+) -> Result<AndroidUpdateResult, String> {
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, version, proxy);
+        Ok(AndroidUpdateResult::failure("unsupported_platform"))
+    }
+    #[cfg(target_os = "android")]
+    {
+        let Some(candidate) = parse_stable_version(&version) else {
+            return Ok(AndroidUpdateResult::failure("invalid_version"));
+        };
+        let current_text = app.package_info().version.to_string();
+        let Some(current) = parse_stable_version(&current_text) else {
+            return Ok(AndroidUpdateResult::failure("invalid_version"));
+        };
+        if candidate <= current {
+            return Ok(AndroidUpdateResult::failure("not_newer"));
+        }
+        let Ok(cache) = app.path().app_cache_dir() else {
+            return Ok(AndroidUpdateResult::failure("storage_failed"));
+        };
+        let updates_dir = cache.join("updates");
+        if fs::create_dir_all(&updates_dir).is_err() {
+            return Ok(AndroidUpdateResult::failure("storage_failed"));
+        }
+        let final_path = updates_dir.join(format!("Hamesh-{version}.apk"));
+        let temp_path = updates_dir.join(format!("Hamesh-{version}.apk.tmp"));
+        let _ = fs::remove_file(&temp_path);
+
+        let redirects = reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.error("too many redirects");
+            }
+            if attempt.url().scheme() == "https" {
+                attempt.follow()
+            } else {
+                attempt.error("updates must stay on https")
+            }
+        });
+        let mut builder = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .timeout(std::time::Duration::from_secs(600))
+            .redirect(redirects);
+        if let Some(proxy_url) = proxy.filter(|value| !value.is_empty()) {
+            let Ok(proxy) = reqwest::Proxy::all(&proxy_url) else {
+                return Ok(AndroidUpdateResult::failure("download_failed"));
+            };
+            builder = builder.proxy(proxy);
+        }
+        let Ok(client) = builder.build() else {
+            return Ok(AndroidUpdateResult::failure("download_failed"));
+        };
+        let url = android_apk_url(&version);
+        let mut response = match client.get(&url).send().await {
+            Ok(response) if response.status().is_success() => response,
+            _ => return Ok(AndroidUpdateResult::failure("download_failed")),
+        };
+        if response
+            .content_length()
+            .is_some_and(|length| length > ANDROID_UPDATE_MAX_BYTES)
+        {
+            return Ok(AndroidUpdateResult::failure("too_large"));
+        }
+        let Ok(mut file) = fs::File::create(&temp_path) else {
+            return Ok(AndroidUpdateResult::failure("storage_failed"));
+        };
+        use std::io::Write;
+        let mut received: u64 = 0;
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    received += chunk.len() as u64;
+                    if received > ANDROID_UPDATE_MAX_BYTES {
+                        drop(file);
+                        let _ = fs::remove_file(&temp_path);
+                        return Ok(AndroidUpdateResult::failure("too_large"));
+                    }
+                    if file.write_all(&chunk).is_err() {
+                        drop(file);
+                        let _ = fs::remove_file(&temp_path);
+                        return Ok(AndroidUpdateResult::failure("storage_failed"));
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    drop(file);
+                    let _ = fs::remove_file(&temp_path);
+                    return Ok(AndroidUpdateResult::failure("download_failed"));
+                }
+            }
+        }
+        drop(file);
+        if received == 0 || fs::rename(&temp_path, &final_path).is_err() {
+            let _ = fs::remove_file(&temp_path);
+            return Ok(AndroidUpdateResult::failure("download_failed"));
+        }
+        // Only the newest downloaded APK needs to stay in cache.
+        if let Ok(entries) = fs::read_dir(&updates_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path != final_path
+                    && path.extension().and_then(|ext| ext.to_str()) == Some("apk")
+                {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        let state = app.state::<AndroidUpdateState>();
+        #[derive(serde::Serialize)]
+        struct InstallArgs {
+            path: String,
+            version: String,
+        }
+        match state.0.run_mobile_plugin::<MobileInstallResponse>(
+            "installApk",
+            InstallArgs {
+                path: final_path.to_string_lossy().into_owned(),
+                version,
+            },
+        ) {
+            Ok(response) => Ok(AndroidUpdateResult {
+                ok: response.ok,
+                code: response.code,
+            }),
+            Err(_) => Ok(AndroidUpdateResult::failure("install_failed")),
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(android_update_plugin())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -952,6 +1158,7 @@ pub fn run() {
             keychain_delete,
             install_kind,
             install_deb_update,
+            android_update_install,
             http_request,
             link_download,
             link_cancel
@@ -1040,6 +1247,21 @@ mod tests {
     #[test]
     fn rejects_malformed_update_signatures() {
         assert!(verify_update_signature(b"payload", "not-base64!", "also-not!", "1.0.0").is_err());
+    }
+
+    #[test]
+    fn parses_only_stable_versions_and_builds_the_pinned_apk_url() {
+        assert_eq!(parse_stable_version("2.15.1"), Some((2, 15, 1)));
+        assert_eq!(parse_stable_version("v0.1.2"), Some((0, 1, 2)));
+        assert!(parse_stable_version("2.16").is_none());
+        assert!(parse_stable_version("2.16.0-rc1").is_none());
+        assert!(parse_stable_version("../2.16.0").is_none());
+        assert_eq!(
+            android_apk_url("2.16.0"),
+            "https://github.com/smhh22/haamesh/releases/download/v2.16.0/Hamesh_2.16.0_universal.apk"
+        );
+        assert!(parse_stable_version("2.16.0") > parse_stable_version("2.15.9"));
+        assert!(parse_stable_version("2.15.9") < parse_stable_version("2.16.0"));
     }
 
     /// Verifies the real release artifacts when the paths are supplied:

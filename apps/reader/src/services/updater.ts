@@ -19,7 +19,17 @@ export type UpdateCheck =
   | { status: 'current' }
   | { status: 'error' };
 
-export type InstallKind = 'appimage' | 'deb' | 'package' | 'windows' | 'unknown';
+export type InstallKind = 'appimage' | 'deb' | 'package' | 'windows' | 'android' | 'unknown';
+
+export class UpdateError extends Error {
+  readonly code: string;
+
+  constructor(code: string) {
+    super(code);
+    this.name = 'UpdateError';
+    this.code = code;
+  }
+}
 
 const LATEST_JSON = 'https://github.com/smhh22/haamesh/releases/latest/download/latest.json';
 
@@ -73,7 +83,8 @@ export const checkForUpdate = async (): Promise<UpdateCheck> => {
   if (!isTauriRuntime()) return { status: 'error' };
   try {
     const kind = await installKind();
-    if (kind === 'deb' || kind === 'package') return await checkViaLatestJson();
+    if (kind === 'deb' || kind === 'package' || kind === 'android')
+      return await checkViaLatestJson();
     if (kind !== 'appimage' && kind !== 'windows') return { status: 'error' };
     const { check } = await import('@tauri-apps/plugin-updater');
     // The plugin's check options proxy applies to the check and to the
@@ -87,24 +98,34 @@ export const checkForUpdate = async (): Promise<UpdateCheck> => {
   }
 };
 
-/** Download, install, and relaunch. Throws on failure so the UI can report. */
-export const installUpdate = async (version: string): Promise<void> => {
+/**
+ * Download and hand off installation. Desktop installers relaunch; Android
+ * returns `prompt` after opening the system installer for the user to confirm.
+ */
+export const installUpdate = async (version: string): Promise<'relaunch' | 'prompt'> => {
   const kind = await installKind();
   if (kind === 'deb') {
     // Deterministic artifact name from the bundler.
     const url = `https://github.com/smhh22/haamesh/releases/download/v${version}/Hamesh_${version}_amd64.deb`;
     const { invoke } = await import('@tauri-apps/api/core');
     await invoke('install_deb_update', { url, version, proxy: readAppProxy() || null });
+  } else if (kind === 'android') {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const outcome = await invoke<{ ok: boolean; code?: string | null }>('android_update_install', {
+      version,
+      proxy: readAppProxy() || null,
+    });
+    if (!outcome?.ok) throw new UpdateError(outcome?.code ?? 'install_failed');
+    return 'prompt';
   } else if (kind === 'appimage' || kind === 'windows') {
     const { check } = await import('@tauri-apps/plugin-updater');
     const update = await check({ proxy: readAppProxy() || undefined });
-    if (!update) return;
+    if (!update) return 'relaunch';
     await update.downloadAndInstall();
   } else {
-    throw new Error(
-      'Automatic install is not available for this package. Download the latest package from the releases page.',
-    );
+    throw new UpdateError('unsupported_platform');
   }
   const { relaunch } = await import('@tauri-apps/plugin-process');
   await relaunch();
+  return 'relaunch';
 };

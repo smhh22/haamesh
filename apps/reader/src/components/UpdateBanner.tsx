@@ -5,6 +5,7 @@ import {
   checkForUpdate,
   installUpdate,
   supportsInAppUpdate,
+  UpdateError,
   type UpdateInfo,
 } from '../services/updater';
 import { MarkdownView } from './MarkdownView';
@@ -69,10 +70,25 @@ export const UpdateBanner = () => {
           onClick={() => {
             setBusy(true);
             setError('');
-            void installUpdate(update.version).catch((cause: unknown) => {
-              setBusy(false);
-              setError(cause instanceof Error ? cause.message : String(cause));
-            });
+            void installUpdate(update.version)
+              .then((outcome) => {
+                if (outcome === 'prompt') {
+                  setBusy(false);
+                  setError(t('update.installPrompt'));
+                }
+              })
+              .catch((cause: unknown) => {
+                setBusy(false);
+                if (cause instanceof UpdateError) {
+                  setError(
+                    t(`update.errors.${cause.code}`, {
+                      defaultValue: t('update.errors.install_failed'),
+                    }),
+                  );
+                } else {
+                  setError(cause instanceof Error ? cause.message : String(cause));
+                }
+              });
           }}
         >
           {busy ? t('update.installing') : t('update.install')}

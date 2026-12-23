@@ -16,7 +16,7 @@ use tauri::Manager;
 const KNOWN_HOSTS_FILE: &str = "sftp_known_hosts.json";
 
 #[derive(Clone)]
-struct SftpSessionEntry {
+pub(crate) struct SftpSessionEntry {
     session: Arc<SftpSession>,
     base: String,
 }

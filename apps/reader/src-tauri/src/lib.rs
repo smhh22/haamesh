@@ -298,6 +298,7 @@ const SYNC_ROOT_FILE: &str = "sync_root";
 
 /// Persist the chosen sync root next to the app's data so a restart can
 /// restore it without the webview ever supplying a path.
+#[cfg(desktop)]
 fn persist_sync_root(app: &tauri::AppHandle, path: &Path) -> Result<(), String> {
     let config = app
         .path()

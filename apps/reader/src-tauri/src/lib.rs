@@ -72,7 +72,26 @@ pub(crate) fn resolve_beneath(base: &Path, relative: &str) -> Result<PathBuf, St
     Ok(resolved)
 }
 
+/// Top-level app-data entries the webview may address via `data_*`.
+/// The SQLite database and app config are never webview-writable paths.
+const DATA_ROOTS: &[&str] = &["books", "covers", "downloads", "library.json", "device-id"];
+
+fn validate_data_relative(relative: &str) -> Result<(), String> {
+    if relative.trim().is_empty() {
+        return Err("invalid data path".into());
+    }
+    if relative.split('/').any(|part| part == "..") {
+        return Err("invalid data path".into());
+    }
+    let first = relative.split('/').next().unwrap_or("");
+    if !DATA_ROOTS.contains(&first) {
+        return Err(format!("data path outside allowed roots: {first}"));
+    }
+    Ok(())
+}
+
 fn resolve_data_path(app: &tauri::AppHandle, relative: &str) -> Result<PathBuf, String> {
+    validate_data_relative(relative)?;
     let base = app
         .path()
         .app_data_dir()
@@ -334,30 +353,6 @@ async fn sync_pick_root(
         let _ = (app, state);
         Err("choosing a sync folder is not supported on this platform".into())
     }
-}
-
-/// One-time migration: adopt the folder saved by an older build that stored
-/// its path in the webview config. Refuses once a root is persisted, and only
-/// accepts an existing directory that is not a filesystem root.
-#[tauri::command]
-fn sync_adopt_root(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, SyncRootState>,
-    path: String,
-) -> Result<Option<String>, String> {
-    if read_persisted_sync_root(&app).is_some() {
-        return Err("a sync folder is already configured".into());
-    }
-    let candidate = PathBuf::from(path.trim())
-        .canonicalize()
-        .map_err(|error| format!("cannot open folder: {error}"))?;
-    if !candidate.is_dir() || candidate.parent().is_none() {
-        return Err("not a directory".into());
-    }
-    persist_sync_root(&app, &candidate)?;
-    let display = candidate.to_string_lossy().into_owned();
-    *state.0.lock().map_err(|error| error.to_string())? = Some(candidate);
-    Ok(Some(display))
 }
 
 /// Restore the previously picked sync root (path comes from disk, not IPC).
@@ -777,6 +772,9 @@ async fn link_download(
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err("only http(s) URLs are supported".into());
     }
+    if !relative.starts_with("downloads/") {
+        return Err("link downloads must target downloads/".into());
+    }
     let flag = Arc::new(AtomicBool::new(false));
     {
         let mut downloads = state.0.lock().map_err(|error| error.to_string())?;
@@ -930,7 +928,6 @@ pub fn run() {
             db_select,
             sync_pick_root,
             sync_restore_root,
-            sync_adopt_root,
             sftp::sftp_connect,
             sftp::sftp_read,
             sftp::sftp_write,
@@ -1015,6 +1012,29 @@ mod tests {
             );
         }
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn limits_data_paths_to_known_roots() {
+        for allowed in [
+            "books/book.epub",
+            "covers/cover.jpg",
+            "downloads/temp.epub",
+            "library.json",
+            "device-id",
+        ] {
+            assert!(validate_data_relative(allowed).is_ok(), "{allowed}");
+        }
+        for denied in [
+            "",
+            "hamesh.db",
+            "hamesh.db-wal",
+            "../secret",
+            "sync_root",
+            "books/../../x",
+        ] {
+            assert!(validate_data_relative(denied).is_err(), "{denied}");
+        }
     }
 
     #[test]

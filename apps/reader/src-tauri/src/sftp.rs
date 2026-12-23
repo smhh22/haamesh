@@ -15,7 +15,13 @@ use tauri::Manager;
 
 const KNOWN_HOSTS_FILE: &str = "sftp_known_hosts.json";
 
-pub struct SftpSessions(pub Mutex<HashMap<String, Arc<SftpSession>>>);
+#[derive(Clone)]
+struct SftpSessionEntry {
+    session: Arc<SftpSession>,
+    base: String,
+}
+
+pub struct SftpSessions(pub Mutex<HashMap<String, SftpSessionEntry>>);
 
 struct ClientHandler {
     expected: Option<String>,
@@ -67,17 +73,53 @@ fn host_key(host: &str, port: u16) -> String {
     format!("{host}:{port}")
 }
 
-/// Reject `..` segments: sync paths stay below whatever base the user chose.
-fn validate_remote_path(path: &str) -> Result<(), String> {
-    if path.trim().is_empty() {
-        return Err("empty remote path".into());
+/// Normalize the user-chosen SFTP base: an absolute POSIX path with no `..`.
+/// An empty base means the remote root (`/`).
+fn normalize_remote_base(base: Option<String>) -> Result<String, String> {
+    let raw = base.unwrap_or_default();
+    let trimmed = raw.trim();
+    let candidate = if trimmed.is_empty() { "/" } else { trimmed };
+    if !candidate.starts_with('/') || candidate.contains('\0') || candidate.contains('\\') {
+        return Err("remote base must be an absolute POSIX path".into());
     }
-    for component in path.split('/') {
-        if component == ".." {
-            return Err("remote path must not contain '..'".into());
+    let mut parts: Vec<&str> = Vec::new();
+    for part in candidate.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return Err("remote base must not contain '..'".into()),
+            other => parts.push(other),
         }
     }
-    Ok(())
+    if parts.is_empty() {
+        Ok("/".into())
+    } else {
+        Ok(format!("/{}", parts.join("/")))
+    }
+}
+
+/// Resolve a path from the webview strictly below the session's normalized
+/// base. Absolute inputs, `..`, NUL, and backslashes are rejected; an empty
+/// relative path names the base folder itself (used for existence checks).
+fn resolve_remote_path(base: &str, relative: &str) -> Result<String, String> {
+    if relative.contains('\0') || relative.contains('\\') {
+        return Err("invalid remote path".into());
+    }
+    if relative.starts_with('/') {
+        return Err("remote paths must be relative to the configured base".into());
+    }
+    let mut parts: Vec<&str> = base.split('/').filter(|part| !part.is_empty()).collect();
+    for part in relative.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return Err("remote path must not contain '..'".into()),
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        Ok("/".into())
+    } else {
+        Ok(format!("/{}", parts.join("/")))
+    }
 }
 
 /// Missing-file detection: the protocol status code when the server is
@@ -119,7 +161,7 @@ async fn ensure_dir(sftp: &SftpSession, path: &str) -> Result<(), String> {
 async fn lookup_session(
     sessions: &tauri::State<'_, SftpSessions>,
     id: &str,
-) -> Result<Arc<SftpSession>, String> {
+) -> Result<SftpSessionEntry, String> {
     sessions
         .0
         .lock()
@@ -221,6 +263,7 @@ pub async fn sftp_connect(
     if username.trim().is_empty() {
         return Err("username required".into());
     }
+    let base = normalize_remote_base(base)?;
     let key = host_key(&host, port);
     let known = read_known_hosts(&app);
     let expected = known.get(&key).cloned();
@@ -318,18 +361,15 @@ pub async fn sftp_connect(
     let sftp = SftpSession::new(channel.into_stream())
         .await
         .map_err(|error| format!("sftp handshake failed: {error}"))?;
-    // The chosen remote folder must already exist; uploads create their
-    // parents only below it, never system directories above it.
-    if let Some(base) = base.filter(|value| !value.trim().is_empty()) {
-        validate_remote_path(&base)?;
-        match sftp.metadata(base.clone()).await {
-            Ok(metadata) if metadata.is_dir() => {}
-            Ok(_) => return Err(format!("not a folder: {base}")),
-            Err(error) if is_missing(&error) => {
-                return Err(format!("remote folder not found: {base}"));
-            }
-            Err(error) => return Err(format!("cannot check {base}: {error}")),
+    // The chosen remote folder must already exist; every command path is
+    // resolved relative to this stored base, so uploads never reach above it.
+    match sftp.metadata(base.clone()).await {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Err(format!("not a folder: {base}")),
+        Err(error) if is_missing(&error) => {
+            return Err(format!("remote folder not found: {base}"));
         }
+        Err(error) => return Err(format!("cannot check {base}: {error}")),
     }
     let id = format!(
         "sftp-{}-{}",
@@ -343,7 +383,13 @@ pub async fn sftp_connect(
         .0
         .lock()
         .map_err(|error| error.to_string())?
-        .insert(id.clone(), Arc::new(sftp));
+        .insert(
+            id.clone(),
+            SftpSessionEntry {
+                session: Arc::new(sftp),
+                base,
+            },
+        );
     Ok(id)
 }
 
@@ -353,9 +399,9 @@ pub async fn sftp_read(
     session: String,
     path: String,
 ) -> Result<Option<Vec<u8>>, String> {
-    validate_remote_path(&path)?;
-    let sftp = lookup_session(&sessions, &session).await?;
-    match sftp.read(path).await {
+    let entry = lookup_session(&sessions, &session).await?;
+    let path = resolve_remote_path(&entry.base, &path)?;
+    match entry.session.read(path).await {
         Ok(data) => Ok(Some(data)),
         Err(error) if is_missing(&error) => Ok(None),
         Err(error) => Err(error.to_string()),
@@ -369,9 +415,12 @@ pub async fn sftp_write(
     path: String,
     data: Vec<u8>,
 ) -> Result<(), String> {
-    validate_remote_path(&path)?;
-    let sftp = lookup_session(&sessions, &session).await?;
-    write_remote_file(&sftp, &path, &data).await
+    let entry = lookup_session(&sessions, &session).await?;
+    let path = resolve_remote_path(&entry.base, &path)?;
+    if path == entry.base {
+        return Err("refusing to write the SFTP base folder".into());
+    }
+    write_remote_file(&entry.session, &path, &data).await
 }
 
 #[tauri::command]
@@ -380,15 +429,18 @@ pub async fn sftp_mkdir(
     session: String,
     path: String,
 ) -> Result<(), String> {
-    validate_remote_path(&path)?;
-    let sftp = lookup_session(&sessions, &session).await?;
+    let entry = lookup_session(&sessions, &session).await?;
+    let path = resolve_remote_path(&entry.base, &path)?;
+    if path == entry.base {
+        return Ok(());
+    }
     let mut prefix = String::new();
     for part in path.split('/') {
         if part.is_empty() {
             continue;
         }
         prefix = format!("{prefix}/{part}");
-        ensure_dir(&sftp, &prefix).await?;
+        ensure_dir(&entry.session, &prefix).await?;
     }
     Ok(())
 }
@@ -399,9 +451,9 @@ pub async fn sftp_exists(
     session: String,
     path: String,
 ) -> Result<bool, String> {
-    validate_remote_path(&path)?;
-    let sftp = lookup_session(&sessions, &session).await?;
-    match sftp.try_exists(path).await {
+    let entry = lookup_session(&sessions, &session).await?;
+    let path = resolve_remote_path(&entry.base, &path)?;
+    match entry.session.try_exists(path).await {
         Ok(exists) => Ok(exists),
         Err(error) if is_missing(&error) => Ok(false),
         Err(error) => Err(error.to_string()),
@@ -416,9 +468,9 @@ pub async fn sftp_size(
     session: String,
     path: String,
 ) -> Result<Option<u64>, String> {
-    validate_remote_path(&path)?;
-    let sftp = lookup_session(&sessions, &session).await?;
-    match sftp.metadata(path).await {
+    let entry = lookup_session(&sessions, &session).await?;
+    let path = resolve_remote_path(&entry.base, &path)?;
+    match entry.session.metadata(path).await {
         Ok(metadata) => Ok(Some(metadata.size.unwrap_or(0))),
         Err(error) if is_missing(&error) => Ok(None),
         Err(error) => Err(error.to_string()),
@@ -431,9 +483,12 @@ pub async fn sftp_remove(
     session: String,
     path: String,
 ) -> Result<(), String> {
-    validate_remote_path(&path)?;
-    let sftp = lookup_session(&sessions, &session).await?;
-    remove_tree(&sftp, &path).await
+    let entry = lookup_session(&sessions, &session).await?;
+    let path = resolve_remote_path(&entry.base, &path)?;
+    if path == entry.base {
+        return Err("refusing to remove the SFTP base folder".into());
+    }
+    remove_tree(&entry.session, &path).await
 }
 
 async fn remove_tree(sftp: &SftpSession, path: &str) -> Result<(), String> {
@@ -471,9 +526,9 @@ pub async fn sftp_list(
     session: String,
     path: String,
 ) -> Result<Vec<String>, String> {
-    validate_remote_path(&path)?;
-    let sftp = lookup_session(&sessions, &session).await?;
-    let entries = match sftp.read_dir(path).await {
+    let entry = lookup_session(&sessions, &session).await?;
+    let path = resolve_remote_path(&entry.base, &path)?;
+    let entries = match entry.session.read_dir(path).await {
         Ok(entries) => entries,
         Err(error) if is_missing(&error) => return Ok(Vec::new()),
         Err(error) => return Err(error.to_string()),
@@ -504,11 +559,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_parent_segments_and_empty_paths() {
-        assert!(validate_remote_path("Hamesh/books/x/meta.json").is_ok());
-        assert!(validate_remote_path("/home/user/Hamesh").is_ok());
-        assert!(validate_remote_path("Hamesh/../../etc/passwd").is_err());
-        assert!(validate_remote_path("").is_err());
+    fn normalizes_bases_and_resolves_paths_below_them() {
+        assert_eq!(normalize_remote_base(None).unwrap(), "/");
+        assert_eq!(normalize_remote_base(Some("  ")).unwrap(), "/");
+        assert_eq!(
+            normalize_remote_base(Some("/home/user/Hamesh/")).unwrap(),
+            "/home/user/Hamesh"
+        );
+        assert!(normalize_remote_base(Some("relative/base")).is_err());
+        assert!(normalize_remote_base(Some("/home/../etc")).is_err());
+
+        assert_eq!(
+            resolve_remote_path("/home/user/Hamesh", "Hamesh/index.json").unwrap(),
+            "/home/user/Hamesh/Hamesh/index.json"
+        );
+        assert_eq!(resolve_remote_path("/", "Hamesh/x").unwrap(), "/Hamesh/x");
+        assert_eq!(resolve_remote_path("/srv/base", "").unwrap(), "/srv/base");
+        assert_eq!(
+            resolve_remote_path("/srv/base", "a//b/./c").unwrap(),
+            "/srv/base/a/b/c"
+        );
+        assert!(resolve_remote_path("/srv/base", "../other").is_err());
+        assert!(resolve_remote_path("/srv/base", "a/../../other").is_err());
+        assert!(resolve_remote_path("/srv/base", "/etc/passwd").is_err());
+        assert!(resolve_remote_path("/srv/base", "a\\..\\b").is_err());
     }
 
     #[test]

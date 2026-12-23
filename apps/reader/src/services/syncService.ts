@@ -539,7 +539,7 @@ const providersFromConfig = async (config: SyncConfig): Promise<ProviderBuild> =
   for (const entry of config.providers) {
     if (!entry.enabled || !isProviderConfigured(entry)) continue;
     if (entry.kind === 'local-folder') {
-      await restoreSyncRoot(entry.localFolder);
+      await restoreSyncRoot();
     }
     try {
       const provider = await providerFromConfig(await resolveSecrets(entry));
@@ -579,7 +579,7 @@ export const completeDropboxConnect = async (
 
 export const testSyncConnection = async (provider: SyncProviderConfig): Promise<SyncTestResult> => {
   if (provider.kind === 'local-folder' && provider.localFolder) {
-    await restoreSyncRoot(provider.localFolder);
+    await restoreSyncRoot();
   }
   let built: StorageProvider | null;
   try {

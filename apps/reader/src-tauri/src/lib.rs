@@ -1024,7 +1024,7 @@ mod tests {
             "library.json",
             "device-id",
         ] {
-            assert!(validate_data_relative(allowed).is_ok(), "{allowed}");
+            assert!(super::validate_data_relative(allowed).is_ok(), "{allowed}");
         }
         for denied in [
             "",
@@ -1034,7 +1034,7 @@ mod tests {
             "sync_root",
             "books/../../x",
         ] {
-            assert!(validate_data_relative(denied).is_err(), "{denied}");
+            assert!(super::validate_data_relative(denied).is_err(), "{denied}");
         }
     }
 

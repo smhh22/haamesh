@@ -561,13 +561,13 @@ mod tests {
     #[test]
     fn normalizes_bases_and_resolves_paths_below_them() {
         assert_eq!(normalize_remote_base(None).unwrap(), "/");
-        assert_eq!(normalize_remote_base(Some("  ")).unwrap(), "/");
+        assert_eq!(normalize_remote_base(Some("  ".to_string())).unwrap(), "/");
         assert_eq!(
-            normalize_remote_base(Some("/home/user/Hamesh/")).unwrap(),
+            normalize_remote_base(Some("/home/user/Hamesh/".to_string())).unwrap(),
             "/home/user/Hamesh"
         );
-        assert!(normalize_remote_base(Some("relative/base")).is_err());
-        assert!(normalize_remote_base(Some("/home/../etc")).is_err());
+        assert!(normalize_remote_base(Some("relative/base".to_string())).is_err());
+        assert!(normalize_remote_base(Some("/home/../etc".to_string())).is_err());
 
         assert_eq!(
             resolve_remote_path("/home/user/Hamesh", "Hamesh/index.json").unwrap(),

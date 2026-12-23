@@ -189,7 +189,10 @@ export const markdownToFragment = (
     gfm: true,
     breaks: options.breaks ?? true,
   });
-  const doc = new DOMParser().parseFromString(sanitizeEpubHtml(html), 'text/html');
+  const doc = new DOMParser().parseFromString(
+    sanitizeEpubHtml(html, { allowExternalLinks: options.stripLinks === false }),
+    'text/html',
+  );
   if (options.stripLinks ?? true) {
     for (const anchor of doc.querySelectorAll('a[href]')) anchor.removeAttribute('href');
   }

@@ -1,6 +1,8 @@
 import type { Locator, TocItem } from '@hamesh/core';
 import {
   applyPdfHighlights,
+  assertBookContainerFormat,
+  assertSafeEpubDocuments,
   isSanitizableMediaType,
   limitRangeReads,
   PDF_OVERLAY_ID,
@@ -749,7 +751,20 @@ export const ReaderView = ({
 
     void (async () => {
       try {
+        await assertBookContainerFormat(file, isPdf ? 'pdf' : 'epub');
         const parsed = await makeBook(isPdf ? limitRangeReads(file) : file);
+        if (!isPdf) {
+          try {
+            assertSafeEpubDocuments(parsed);
+          } catch (error) {
+            try {
+              parsed.destroy();
+            } catch {
+              // already failing
+            }
+            throw error;
+          }
+        }
         if (cancelled) {
           parsed.destroy();
           return;

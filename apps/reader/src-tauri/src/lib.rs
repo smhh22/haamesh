@@ -1251,17 +1251,17 @@ mod tests {
 
     #[test]
     fn parses_only_stable_versions_and_builds_the_pinned_apk_url() {
-        assert_eq!(parse_stable_version("2.15.1"), Some((2, 15, 1)));
-        assert_eq!(parse_stable_version("v0.1.2"), Some((0, 1, 2)));
-        assert!(parse_stable_version("2.16").is_none());
-        assert!(parse_stable_version("2.16.0-rc1").is_none());
-        assert!(parse_stable_version("../2.16.0").is_none());
+        assert_eq!(super::parse_stable_version("2.15.1"), Some((2, 15, 1)));
+        assert_eq!(super::parse_stable_version("v0.1.2"), Some((0, 1, 2)));
+        assert!(super::parse_stable_version("2.16").is_none());
+        assert!(super::parse_stable_version("2.16.0-rc1").is_none());
+        assert!(super::parse_stable_version("../2.16.0").is_none());
         assert_eq!(
-            android_apk_url("2.16.0"),
+            super::android_apk_url("2.16.0"),
             "https://github.com/smhh22/haamesh/releases/download/v2.16.0/Hamesh_2.16.0_universal.apk"
         );
-        assert!(parse_stable_version("2.16.0") > parse_stable_version("2.15.9"));
-        assert!(parse_stable_version("2.15.9") < parse_stable_version("2.16.0"));
+        assert!(super::parse_stable_version("2.16.0") > super::parse_stable_version("2.15.9"));
+        assert!(super::parse_stable_version("2.15.9") < super::parse_stable_version("2.16.0"));
     }
 
     /// Verifies the real release artifacts when the paths are supplied:

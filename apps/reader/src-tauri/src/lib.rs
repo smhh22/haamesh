@@ -494,9 +494,36 @@ fn sync_fs_list(
 
 const KEYCHAIN_SERVICE: &str = "app.hamesh.reader";
 
+/// Android uses the Keystore-backed native store through keyring-core (the
+/// keyring v1 Entry refuses Android). Tauri initialises ndk-context on
+/// Android, which Store::new reads for its application context.
+#[cfg(target_os = "android")]
+fn android_keyring_store() -> Result<(), String> {
+    use std::sync::OnceLock;
+    static INIT: OnceLock<Result<(), String>> = OnceLock::new();
+    INIT.get_or_init(|| {
+        let store =
+            android_native_keyring_store::Store::new().map_err(|error| error.to_string())?;
+        keyring_core::set_default_store(store);
+        Ok(())
+    })
+    .clone()
+}
+
+#[cfg(target_os = "android")]
+fn keychain_entry(key: &str) -> Result<keyring_core::Entry, String> {
+    android_keyring_store()?;
+    keyring_core::Entry::new(KEYCHAIN_SERVICE, key).map_err(|error| error.to_string())
+}
+
+#[cfg(not(target_os = "android"))]
+fn keychain_entry(key: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYCHAIN_SERVICE, key).map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 fn keychain_set(key: String, value: String) -> Result<(), String> {
-    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &key).map_err(|error| error.to_string())?;
+    let entry = keychain_entry(&key)?;
     entry
         .set_password(&value)
         .map_err(|error| error.to_string())
@@ -504,7 +531,7 @@ fn keychain_set(key: String, value: String) -> Result<(), String> {
 
 #[tauri::command]
 fn keychain_get(key: String) -> Result<Option<String>, String> {
-    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &key).map_err(|error| error.to_string())?;
+    let entry = keychain_entry(&key)?;
     match entry.get_password() {
         Ok(value) => Ok(Some(value)),
         Err(keyring::Error::NoEntry) => Ok(None),
@@ -514,7 +541,7 @@ fn keychain_get(key: String) -> Result<Option<String>, String> {
 
 #[tauri::command]
 fn keychain_delete(key: String) -> Result<(), String> {
-    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &key).map_err(|error| error.to_string())?;
+    let entry = keychain_entry(&key)?;
     match entry.delete_credential() {
         Ok(()) => Ok(()),
         Err(keyring::Error::NoEntry) => Ok(()),

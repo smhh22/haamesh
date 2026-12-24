@@ -1,6 +1,7 @@
 import { dropboxAuthorizeUrl } from '@hamesh/sync';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { isTauriRuntime } from '../services/dataStore';
 import { isLocalFolderAvailable, pickSyncFolder } from '../services/localFolderFs';
 import { isSftpAvailable } from '../services/sftpFs';
 import {
@@ -360,7 +361,11 @@ export const SyncSettings = ({ showHeading = true, showLede = true }: SyncSettin
                     id={`sync-sftp-pass-${provider.id}`}
                     type="password"
                     value={provider.password}
-                    placeholder={provider.hasPassword ? t('sync.passwordSaved') : undefined}
+                    placeholder={
+                      provider.hasPassword
+                        ? t(isTauriRuntime() ? 'sync.passwordSaved' : 'sync.passwordSavedBrowser')
+                        : undefined
+                    }
                     autoComplete="off"
                     onChange={(event) =>
                       patchProvider(provider.id, { password: event.target.value })
@@ -470,7 +475,11 @@ export const SyncSettings = ({ showHeading = true, showLede = true }: SyncSettin
                     id={`sync-pass-${provider.id}`}
                     type="password"
                     value={provider.password}
-                    placeholder={provider.hasPassword ? t('sync.passwordSaved') : undefined}
+                    placeholder={
+                      provider.hasPassword
+                        ? t(isTauriRuntime() ? 'sync.passwordSaved' : 'sync.passwordSavedBrowser')
+                        : undefined
+                    }
                     autoComplete="off"
                     onChange={(event) =>
                       patchProvider(provider.id, { password: event.target.value })
@@ -557,7 +566,11 @@ export const SyncSettings = ({ showHeading = true, showLede = true }: SyncSettin
                     id={`sync-s3-secret-${provider.id}`}
                     type="password"
                     value={provider.secretAccessKey}
-                    placeholder={provider.hasSecretKey ? t('sync.passwordSaved') : undefined}
+                    placeholder={
+                      provider.hasSecretKey
+                        ? t(isTauriRuntime() ? 'sync.passwordSaved' : 'sync.passwordSavedBrowser')
+                        : undefined
+                    }
                     autoComplete="off"
                     onChange={(event) =>
                       patchProvider(provider.id, { secretAccessKey: event.target.value })
@@ -607,7 +620,11 @@ export const SyncSettings = ({ showHeading = true, showLede = true }: SyncSettin
                     id={`sync-dropbox-secret-${provider.id}`}
                     type="password"
                     value={provider.appSecret}
-                    placeholder={provider.hasAppSecret ? t('sync.passwordSaved') : undefined}
+                    placeholder={
+                      provider.hasAppSecret
+                        ? t(isTauriRuntime() ? 'sync.passwordSaved' : 'sync.passwordSavedBrowser')
+                        : undefined
+                    }
                     autoComplete="off"
                     onChange={(event) =>
                       patchProvider(provider.id, { appSecret: event.target.value })

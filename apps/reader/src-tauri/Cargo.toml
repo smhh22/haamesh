@@ -26,7 +26,7 @@ tauri = { version = "2.12.5", features = [] }
 tauri-plugin-log = "2"
 tauri-plugin-dialog = "2"
 rusqlite = { version = "0.41.1", features = ["bundled"] }
-keyring = { version = "4.2.0", features = ["apple-native-keyring-store", "windows-native-keyring-store", "zbus-secret-service-keyring-store"] }
+keyring = { version = "4.2.0", features = ["apple-native-keyring-store", "windows-native-keyring-store", "zbus-secret-service-keyring-store", "android-native-keyring-store"] }
 tauri-plugin-updater = "2.14.1"
 tauri-plugin-process = "2.4.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "socks"] }
@@ -35,6 +35,10 @@ russh = "0.65"
 russh-sftp = "3.0"
 tokio = { version = "1.54.1", features = ["io-util"] }
 tiny_http = "0.12.0" # Loopback media server (ADR-0023); Apache-2.0/MIT
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-native-keyring-store = "1"
+keyring-core = "1"
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "io-util", "process"] }

@@ -4,11 +4,14 @@ import { describe, expect, it } from 'vitest';
 import type { IndexDoc, RecordDoc } from './indexDoc';
 import {
   decodeIndexDoc,
+  decodeIndexDocWithReport,
   diffPull,
   emptyIndexDoc,
   encodeIndexDoc,
+  isLiveRecord,
   mergeAllIndexDocs,
   mergeIndexDoc,
+  mergeRecordDoc,
   SCHEMA_MIGRATIONS,
   SCHEMA_VERSION,
   SUPPORTED_SCHEMA_VERSIONS,
@@ -30,11 +33,18 @@ const recordDocArb: fc.Arbitrary<RecordDoc> = fc
       maxLength: 4,
     }),
     fc.option(envelopeArb, { nil: null }),
+    fc.option(envelopeArb, { nil: null }),
   )
-  .map(([fields, deletedAt]) => ({
-    fields: Object.fromEntries(fields),
-    deletedAt,
-  }));
+  .map(([fields, deletedAt, revivedAt]) => {
+    const record: RecordDoc = {
+      fields: Object.fromEntries(fields),
+      deletedAt,
+      ...(revivedAt ? { revivedAt } : {}),
+    };
+    // Canonical records (ADR-0030 D10): dead records carry no field payloads.
+    if (!isLiveRecord(record)) record.fields = {};
+    return record;
+  });
 
 const indexDocArb: fc.Arbitrary<IndexDoc> = fc
   .tuple(
@@ -102,6 +112,10 @@ describe('index document merge', () => {
         for (const [id, entry] of Object.entries(doc.books)) {
           const target = merged.books[id];
           expect(target).toBeDefined();
+          if (!isLiveRecord(entry)) continue;
+          // A newer tombstone from another replica may legitimately kill the
+          // merged record; dead records carry no fields.
+          if (!target || !isLiveRecord(target)) continue;
           for (const [field, envelope] of Object.entries(entry.fields)) {
             const mergedEnvelope = target?.fields[field];
             expect(mergedEnvelope).toBeDefined();
@@ -126,10 +140,46 @@ describe('index document merge', () => {
     expect(() => decodeIndexDoc({ schemaVersion: 999 })).toThrowError(/schemaVersion/);
   });
 
-  it('rejects malformed records', () => {
-    expect(() =>
-      decodeIndexDoc({ schemaVersion: 1, books: { b1: { fields: { title: 'nope' } } } }),
-    ).toThrowError(/envelope/);
+  it('drops malformed records and reports them (ADR-0030 D3/D12)', () => {
+    const goodT = formatHlc({ physical: 10, counter: 0, deviceId: 'a' });
+    const badT = formatHlc({ physical: 11, counter: 0, deviceId: 'a' });
+    const decoded = decodeIndexDocWithReport({
+      schemaVersion: SCHEMA_VERSION,
+      books: {
+        bad: { fields: { title: 'nope' }, deletedAt: null },
+        badHlc: { fields: { title: { v: 'x', t: 'not-an-hlc' } }, deletedAt: null },
+        badTombstone: { fields: {}, deletedAt: { v: 'x', t: 'nope' } },
+        good: { fields: { title: { v: 'ok', t: goodT } }, deletedAt: null },
+      },
+      notes: {
+        badNote: { fields: { text: { v: 'x', t: badT } }, deletedAt: 'nope' },
+        goodNote: { fields: { text: { v: 'note', t: badT } }, deletedAt: null },
+      },
+    });
+    expect(Object.keys(decoded.doc.books)).toEqual(['good']);
+    expect(Object.keys(decoded.doc.notes)).toEqual(['goodNote']);
+    expect(decoded.droppedRecords.sort()).toEqual([
+      'books:bad',
+      'books:badHlc',
+      'books:badTombstone',
+      'notes:badNote',
+    ]);
+  });
+
+  it('distinguishes a newer schema from malformed documents', () => {
+    const codeOf = (input: unknown): string | undefined => {
+      try {
+        decodeIndexDoc(input);
+        return undefined;
+      } catch (error) {
+        return error instanceof SyncError ? error.code : 'other';
+      }
+    };
+    expect(codeOf({ schemaVersion: SCHEMA_VERSION + 1 })).toBe('SCHEMA_VERSION');
+    expect(codeOf({ schemaVersion: 'two' })).toBe('MALFORMED');
+    expect(codeOf({})).toBe('MALFORMED');
+    expect(codeOf({ schemaVersion: 0 })).toBe('MALFORMED');
+    expect(codeOf({ schemaVersion: SCHEMA_VERSION, books: [] })).toBe('MALFORMED');
   });
 });
 
@@ -215,8 +265,8 @@ describe('unknown key preservation', () => {
       books: {
         book1: {
           fields: {
-            title: { v: 'Book', t: 'a#1' },
-            futureField: { v: 42, t: 'a#2' },
+            title: { v: 'Book', t: formatHlc({ physical: 1, counter: 0, deviceId: 'a' }) },
+            futureField: { v: 42, t: formatHlc({ physical: 2, counter: 0, deviceId: 'a' }) },
           },
           deletedAt: null,
         },
@@ -227,7 +277,10 @@ describe('unknown key preservation', () => {
     const roundTripped = JSON.parse(encodeIndexDoc(doc)) as {
       books: Record<string, { fields: Record<string, unknown> }>;
     };
-    expect(roundTripped.books.book1?.fields.futureField).toEqual({ v: 42, t: 'a#2' });
+    expect(roundTripped.books.book1?.fields.futureField).toEqual({
+      v: 42,
+      t: formatHlc({ physical: 2, counter: 0, deviceId: 'a' }),
+    });
   });
 });
 
@@ -235,15 +288,28 @@ describe('schema migrations', () => {
   it('upgrades a v1 document and rewrites it at the current version', () => {
     const raw = {
       schemaVersion: 1,
-      devices: { 'device-a': { lastWrite: { v: 'a#1', t: 'a#1' } } },
+      devices: {
+        'device-a': {
+          lastWrite: {
+            v: formatHlc({ physical: 1, counter: 0, deviceId: 'a' }),
+            t: formatHlc({ physical: 1, counter: 0, deviceId: 'a' }),
+          },
+        },
+      },
       books: {
-        book1: { fields: { title: { v: 'Old', t: 'a#3' } }, deletedAt: null },
+        book1: {
+          fields: { title: { v: 'Old', t: formatHlc({ physical: 3, counter: 0, deviceId: 'a' }) } },
+          deletedAt: null,
+        },
       },
       notes: {},
     };
     const doc = decodeIndexDoc(raw);
     expect(doc.schemaVersion).toBe(SCHEMA_VERSION);
-    expect(doc.books.book1?.fields.title).toEqual({ v: 'Old', t: 'a#3' });
+    expect(doc.books.book1?.fields.title).toEqual({
+      v: 'Old',
+      t: formatHlc({ physical: 3, counter: 0, deviceId: 'a' }),
+    });
     const roundTripped = JSON.parse(encodeIndexDoc(doc)) as { schemaVersion: number };
     expect(roundTripped.schemaVersion).toBe(SCHEMA_VERSION);
   });
@@ -266,5 +332,132 @@ describe('schema migrations', () => {
       expect(error).toBeInstanceOf(SyncError);
       expect((error as SyncError).code).toBe('SCHEMA_VERSION');
     }
+  });
+});
+
+describe('revival and dead-record rules (ADR-0030 D1/D10)', () => {
+  const H = (physical: number, counter = 0, device = 'a'): string =>
+    formatHlc({ physical, counter, deviceId: device });
+  const E = (v: string, t: string) => ({ v, t });
+  const tomb = (physical: number) => E(H(physical, 0, 'b'), H(physical, 0, 'b'));
+  const revival = (physical: number) => E(H(physical, 1, 'a'), H(physical, 1, 'a'));
+
+  it('treats a live record with a newer revival as live and cleans dead fields', () => {
+    const live: RecordDoc = {
+      fields: { title: E('T', H(60)) },
+      deletedAt: tomb(10),
+      revivedAt: revival(50),
+    };
+    expect(isLiveRecord(live)).toBe(true);
+    expect(isLiveRecord({ fields: {}, deletedAt: tomb(10), revivedAt: revival(5) })).toBe(false);
+    expect(isLiveRecord({ fields: {}, deletedAt: null })).toBe(true);
+
+    const dead = mergeRecordDoc(live, {
+      fields: {},
+      deletedAt: tomb(70),
+      revivedAt: revival(50),
+    });
+    expect(isLiveRecord(dead)).toBe(false);
+    expect(dead.fields).toEqual({});
+  });
+
+  it('scrubs dead field payloads on encode and keeps revival metadata', () => {
+    const doc = emptyIndexDoc();
+    doc.books.b = {
+      fields: { title: E('Secret', H(10)) },
+      deletedAt: tomb(20),
+    };
+    doc.notes.n = {
+      fields: { text: E('Deleted note', H(10)) },
+      deletedAt: tomb(20),
+    };
+    const encoded = JSON.parse(encodeIndexDoc(doc)) as {
+      books: Record<string, RecordDoc>;
+      notes: Record<string, RecordDoc>;
+    };
+    expect(encoded.books.b?.fields).toEqual({});
+    expect(encoded.notes.n?.fields).toEqual({});
+  });
+
+  it('pulls a newer revival into a locally dead record', () => {
+    const local = {
+      b: { fields: {}, deletedAt: tomb(20) },
+    };
+    const remote = {
+      b: {
+        fields: { title: E('Back', H(60)) },
+        deletedAt: tomb(20),
+        revivedAt: revival(50),
+      },
+    };
+    const pulled = diffPull(local, remote);
+    expect(pulled.b?.fields.title?.v).toBe('Back');
+    expect(pulled.b?.revivedAt).toEqual(revival(50));
+  });
+
+  it('keeps a locally revived record alive against an older remote tombstone', () => {
+    const local = {
+      b: {
+        fields: { title: E('Mine', H(60)) },
+        deletedAt: tomb(10),
+        revivedAt: revival(50),
+      },
+    };
+    expect(diffPull(local, { b: { fields: {}, deletedAt: tomb(40) } })).toEqual({});
+  });
+
+  it('lets a newer remote tombstone kill a locally revived record', () => {
+    const local = {
+      b: {
+        fields: { title: E('Mine', H(60)) },
+        deletedAt: tomb(10),
+        revivedAt: revival(50),
+      },
+    };
+    const pulled = diffPull(local, { b: { fields: {}, deletedAt: tomb(70) } });
+    expect(pulled.b?.deletedAt).toEqual(tomb(70));
+    expect(pulled.b?.fields).toEqual({});
+  });
+
+  it('deletes a live record without a revival on a remote tombstone', () => {
+    const local = {
+      b: { fields: { title: E('Mine', H(10)) }, deletedAt: null },
+    };
+    const pulled = diffPull(local, { b: { fields: {}, deletedAt: tomb(20) } });
+    expect(pulled.b?.deletedAt).toEqual(tomb(20));
+    expect(pulled.b?.fields).toEqual({});
+  });
+
+  it('keeps a dead record dead when the remote tombstone is newer', () => {
+    const local = { b: { fields: {}, deletedAt: tomb(20) } };
+    const pulled = diffPull(local, { b: { fields: {}, deletedAt: tomb(30) } });
+    expect(pulled.b?.deletedAt).toEqual(tomb(30));
+  });
+
+  it('counts a live record with a stale revival and a newer tombstone as dead', () => {
+    const local = { b: { fields: {}, deletedAt: tomb(30) } };
+    const remote = {
+      b: {
+        fields: { title: E('Nope', H(10)) },
+        deletedAt: tomb(30),
+        revivedAt: revival(5),
+      },
+    };
+    expect(diffPull(local, remote)).toEqual({});
+  });
+
+  it('pulls newer revival metadata from a live remote into a live local record', () => {
+    const local = { b: { fields: { title: E('Mine', H(60)) }, deletedAt: null } };
+    const remote = {
+      b: {
+        fields: { title: E('Older', H(10)) },
+        deletedAt: tomb(10),
+        revivedAt: revival(50),
+      },
+    };
+    const pulled = diffPull(local, remote);
+    expect(pulled.b?.fields).toEqual({});
+    expect(pulled.b?.revivedAt).toEqual(revival(50));
+    expect(pulled.b?.deletedAt).toBeNull();
   });
 });

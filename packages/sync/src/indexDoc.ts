@@ -1,10 +1,11 @@
 /**
  * The remote index document is the whole sync state: one JSON file per
  * provider root (ADR-0006). Records are envelope maps keyed by stable ids;
- * merge is per-field LWW with remove-wins tombstones. Merge must be
- * commutative, associative, and idempotent (verified by property tests).
+ * merge is per-field LWW with remove-wins tombstones plus explicit revival
+ * (ADR-0030). Merge must be commutative, associative, and idempotent
+ * (verified by property tests). Dead records never carry field payloads.
  */
-import { compareHlc } from '@hamesh/core';
+import { compareHlc, parseHlc } from '@hamesh/core';
 
 import type { Envelope } from './envelope';
 import { mergeEnvelope, mergeEnvelopeOpt } from './envelope';
@@ -47,7 +48,7 @@ const migrateToCurrent = (
   for (let version = fromVersion; version < SCHEMA_VERSION; version += 1) {
     const step = SCHEMA_MIGRATIONS[version];
     if (!step) {
-      throw new SyncError('SCHEMA_VERSION', `no migration from schemaVersion ${version}`);
+      throw new SyncError('MALFORMED', `no migration from schemaVersion ${version}`);
     }
     doc = step(doc);
     doc.schemaVersion = version + 1;
@@ -67,11 +68,13 @@ export class SyncError extends Error {
 /**
  * A synced record. `fields` carries every syncable value except the id
  * (the map key). `deletedAt` is the tombstone: once present, field writes
- * never revive the record (ADR-0006); revival uses a new id.
+ * never revive the record unless `revivedAt` is strictly newer (ADR-0030).
  */
 export interface RecordDoc {
   fields: Record<string, Envelope>;
   deletedAt: Envelope<string> | null;
+  /** Explicit revival state; absent/null means no revival (ADR-0030 D1). */
+  revivedAt?: Envelope<string> | null;
 }
 
 export interface DeviceDoc {
@@ -98,42 +101,84 @@ export const emptyIndexDoc = (): IndexDoc => ({
   groups: {},
 });
 
-const isEnvelope = (value: unknown): value is Envelope =>
-  typeof value === 'object' &&
-  value !== null &&
-  'v' in value &&
-  't' in value &&
-  typeof (value as Envelope).t === 'string';
+/** Liveness rule (ADR-0030 D1): a record is live unless a tombstone exists without a newer revival. */
+export const isLiveRecord = (record: RecordDoc): boolean =>
+  record.deletedAt === null ||
+  (record.revivedAt != null && compareHlc(record.revivedAt.t, record.deletedAt.t) > 0);
 
-const decodeRecordDoc = (input: unknown, path: string): RecordDoc => {
-  if (typeof input !== 'object' || input === null) {
-    throw new SyncError('MALFORMED', `${path} is not an object`);
+const isValidHlc = (value: string): boolean => {
+  try {
+    parseHlc(value);
+    return true;
+  } catch {
+    return false;
   }
-  const raw = input as { fields?: unknown; deletedAt?: unknown };
-  if (typeof raw.fields !== 'object' || raw.fields === null) {
-    throw new SyncError('MALFORMED', `${path}.fields is not an object`);
-  }
-  const fields: Record<string, Envelope> = {};
-  for (const [key, value] of Object.entries(raw.fields)) {
-    if (!isEnvelope(value))
-      throw new SyncError('MALFORMED', `${path}.fields.${key} is not an envelope`);
-    fields[key] = value as Envelope;
-  }
-  const deletedAt =
-    raw.deletedAt === null || raw.deletedAt === undefined
-      ? null
-      : isEnvelope(raw.deletedAt)
-        ? (raw.deletedAt as Envelope<string>)
-        : null;
-  if (raw.deletedAt != null && deletedAt === null) {
-    throw new SyncError('MALFORMED', `${path}.deletedAt is not an envelope`);
-  }
-  return { fields, deletedAt };
 };
 
-/** Decode with permissive forward-compatibility: unknown top-level keys are ignored, records are validated. */
-export const decodeIndexDoc = (input: unknown): IndexDoc => {
-  if (typeof input !== 'object' || input === null) {
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** An envelope must be `{v, t}` with a valid packed HLC timestamp (ADR-0030 D12). */
+const decodeEnvelope = (value: unknown): Envelope | null => {
+  if (!isPlainObject(value)) return null;
+  if (!('v' in value) || !('t' in value)) return null;
+  if (typeof value.t !== 'string' || !isValidHlc(value.t)) return null;
+  return value as unknown as Envelope;
+};
+
+/** Drop field payloads from dead records; revival clocks stay for LWW. */
+const canonicalRecord = (record: RecordDoc): RecordDoc => {
+  const live = isLiveRecord(record);
+  const out: RecordDoc = {
+    fields: live ? record.fields : {},
+    deletedAt: record.deletedAt,
+  };
+  if (record.revivedAt) out.revivedAt = record.revivedAt;
+  return out;
+};
+
+const decodeRecordDoc = (input: unknown): RecordDoc | null => {
+  if (!isPlainObject(input)) return null;
+  const rawFields = input.fields;
+  if (!isPlainObject(rawFields)) return null;
+  const fields: Record<string, Envelope> = {};
+  for (const [key, value] of Object.entries(rawFields)) {
+    const envelope = decodeEnvelope(value);
+    if (!envelope) return null;
+    fields[key] = envelope;
+  }
+  let deletedAt: Envelope<string> | null = null;
+  if (input.deletedAt !== undefined && input.deletedAt !== null) {
+    const envelope = decodeEnvelope(input.deletedAt);
+    if (!envelope) return null;
+    deletedAt = envelope as Envelope<string>;
+  }
+  let revivedAt: Envelope<string> | undefined;
+  if (input.revivedAt !== undefined && input.revivedAt !== null) {
+    const envelope = decodeEnvelope(input.revivedAt);
+    if (!envelope) return null;
+    revivedAt = envelope as Envelope<string>;
+  }
+  const record: RecordDoc = { fields, deletedAt };
+  if (revivedAt) record.revivedAt = revivedAt;
+  return canonicalRecord(record);
+};
+
+export interface DecodedIndexDoc {
+  doc: IndexDoc;
+  /** Keys of malformed records that were dropped, e.g. `books:abc`. */
+  droppedRecords: string[];
+}
+
+/**
+ * Decode with permissive forward-compatibility: unknown top-level keys are
+ * ignored and kept, malformed individual records are dropped (the caller
+ * quarantines the raw bytes first), and unknown fields stay untouched.
+ * Throws `SCHEMA_VERSION` for a newer schema and `MALFORMED` for structurally
+ * invalid documents (ADR-0030 D3/D12).
+ */
+export const decodeIndexDocWithReport = (input: unknown): DecodedIndexDoc => {
+  if (!isPlainObject(input)) {
     throw new SyncError('MALFORMED', 'index document is not an object');
   }
   const raw = input as {
@@ -143,17 +188,20 @@ export const decodeIndexDoc = (input: unknown): IndexDoc => {
     notes?: unknown;
     groups?: unknown;
   };
+  const version = raw.schemaVersion;
+  if (typeof version === 'number' && Number.isInteger(version) && version > SCHEMA_VERSION) {
+    throw new SyncError('SCHEMA_VERSION', `unsupported schemaVersion: ${version}`);
+  }
   if (
-    typeof raw.schemaVersion !== 'number' ||
-    !SUPPORTED_SCHEMA_VERSIONS.includes(raw.schemaVersion)
+    typeof version !== 'number' ||
+    !Number.isInteger(version) ||
+    version < 1 ||
+    !SUPPORTED_SCHEMA_VERSIONS.includes(version)
   ) {
-    throw new SyncError(
-      'SCHEMA_VERSION',
-      `unsupported schemaVersion: ${String(raw.schemaVersion)}`,
-    );
+    throw new SyncError('MALFORMED', `invalid schemaVersion: ${String(version)}`);
   }
   // Older versions upgrade stepwise to the current shape before decoding.
-  const migrated = migrateToCurrent(raw as Record<string, unknown>, raw.schemaVersion);
+  const migrated = migrateToCurrent(input, version);
   const doc = emptyIndexDoc();
   // Unknown top-level keys belong to newer clients; keep them so a rewrite
   // does not silently drop additive data (AGENTS.md wire invariant).
@@ -163,41 +211,70 @@ export const decodeIndexDoc = (input: unknown): IndexDoc => {
     if (!known.has(key)) extra[key] = value;
   }
   if (Object.keys(extra).length > 0) doc.extra = extra;
-  for (const [key, value] of Object.entries((migrated.devices ?? {}) as Record<string, unknown>)) {
-    const lastWrite = (value as DeviceDoc | undefined)?.lastWrite;
-    doc.devices[key] = { lastWrite: lastWrite && isEnvelope(lastWrite) ? lastWrite : null };
+
+  const section = (value: unknown, name: string): Record<string, unknown> => {
+    if (value === undefined) return {};
+    if (!isPlainObject(value)) throw new SyncError('MALFORMED', `${name} is not an object`);
+    return value;
+  };
+  const droppedRecords: string[] = [];
+  for (const [key, value] of Object.entries(section(raw.devices, 'devices'))) {
+    const lastWrite = isPlainObject(value) ? decodeEnvelope(value.lastWrite) : null;
+    doc.devices[key] = { lastWrite: lastWrite as Envelope<string> | null };
   }
-  for (const [key, value] of Object.entries((migrated.books ?? {}) as Record<string, unknown>)) {
-    doc.books[key] = decodeRecordDoc(value, `books.${key}`);
+  for (const [sectionName, target] of [
+    ['books', doc.books],
+    ['notes', doc.notes],
+    ['groups', doc.groups],
+  ] as const) {
+    for (const [key, value] of Object.entries(section(raw[sectionName], sectionName))) {
+      const record = decodeRecordDoc(value);
+      if (!record) {
+        droppedRecords.push(`${sectionName}:${key}`);
+        continue;
+      }
+      target[key] = record;
+    }
   }
-  for (const [key, value] of Object.entries((migrated.notes ?? {}) as Record<string, unknown>)) {
-    doc.notes[key] = decodeRecordDoc(value, `notes.${key}`);
-  }
-  // Groups are additive (ADR-0025): a document from an older client has none,
-  // and unknown top-level keys never reach this loop.
-  for (const [key, value] of Object.entries((migrated.groups ?? {}) as Record<string, unknown>)) {
-    doc.groups[key] = decodeRecordDoc(value, `groups.${key}`);
-  }
-  return doc;
+  return { doc, droppedRecords };
 };
+
+/** Decode without the report; callers that must quarantine use the detailed form. */
+export const decodeIndexDoc = (input: unknown): IndexDoc => decodeIndexDocWithReport(input).doc;
 
 /** Unknown keys are written back at the top level, never under `extra`. */
 export const encodeIndexDoc = (doc: IndexDoc): string => {
   const { extra, ...known } = doc;
-  return JSON.stringify(extra ? { ...extra, ...known } : known);
+  const scrub = (records: Record<string, RecordDoc>): Record<string, RecordDoc> =>
+    Object.fromEntries(
+      Object.entries(records).map(([id, record]) => [id, canonicalRecord(record)]),
+    );
+  const clean: IndexDoc = {
+    ...known,
+    books: scrub(doc.books),
+    notes: scrub(doc.notes),
+    groups: scrub(doc.groups),
+  };
+  return JSON.stringify(extra ? { ...extra, ...clean } : clean);
 };
 
-/** Merge two record docs field-wise; tombstones are sticky (remove wins). */
+/** Merge two record docs field-wise; tombstones are sticky until revived (ADR-0030). */
 export const mergeRecordDoc = (a: RecordDoc, b: RecordDoc): RecordDoc => {
-  const fields: Record<string, Envelope> = { ...a.fields };
-  for (const [key, envelope] of Object.entries(b.fields)) {
-    const mine = fields[key];
-    fields[key] = mine ? mergeEnvelope(mine, envelope) : envelope;
+  const fields: Record<string, Envelope> = {};
+  // Dead sides contribute no fields: deleted content must not be revived by
+  // an unrelated newer revival and must never be re-published (D10).
+  if (isLiveRecord(a)) Object.assign(fields, a.fields);
+  if (isLiveRecord(b)) {
+    for (const [key, envelope] of Object.entries(b.fields)) {
+      const mine = fields[key];
+      fields[key] = mine ? mergeEnvelope(mine, envelope) : envelope;
+    }
   }
-  return {
-    fields,
-    deletedAt: mergeEnvelopeOpt(a.deletedAt, b.deletedAt),
-  };
+  const deletedAt = mergeEnvelopeOpt(a.deletedAt ?? null, b.deletedAt ?? null);
+  const revivedAt = mergeEnvelopeOpt(a.revivedAt ?? null, b.revivedAt ?? null);
+  const merged: RecordDoc = { fields, deletedAt };
+  if (revivedAt) merged.revivedAt = revivedAt;
+  return canonicalRecord(merged);
 };
 
 export const mergeIndexDoc = (a: IndexDoc, b: IndexDoc): IndexDoc => {
@@ -243,9 +320,13 @@ export const mergeAllIndexDocs = (docs: IndexDoc[]): IndexDoc =>
   docs.reduce((acc, doc) => mergeIndexDoc(acc, doc), emptyIndexDoc());
 
 /**
- * Fields of `remote` that are strictly newer than `local` (per record),
- * i.e. what the local store should pull. Tombstoned records are pulled
- * wholesale so deletions propagate.
+ * Fields/states of `remote` that should be pulled into `local` (ADR-0030 D1):
+ * - a newer revival outdates a local tombstone and pulls the live record;
+ * - a tombstone pulls only when it outdates the local revival (or the local
+ *   record was never revived);
+ * - live records pull strictly newer fields plus newer revival/tombstone
+ *   clocks so all replicas converge;
+ * - dead records carry no fields.
  */
 export const diffPull = (
   local: Record<string, RecordDoc>,
@@ -255,28 +336,62 @@ export const diffPull = (
   for (const [key, remoteDoc] of Object.entries(remote)) {
     const localDoc = local[key];
     if (!localDoc) {
-      out[key] = remoteDoc;
+      out[key] = canonicalRecord(remoteDoc);
       continue;
     }
-    // Remove-wins (ADR-0006): a record tombstoned on this device must never
-    // be resurrected by remote field writes — only a newer tombstone pulls.
-    if (localDoc.deletedAt) {
-      const newerTombstone =
-        remoteDoc.deletedAt && compareHlc(localDoc.deletedAt.t, remoteDoc.deletedAt.t) < 0
-          ? remoteDoc.deletedAt
-          : null;
-      if (newerTombstone) out[key] = { fields: {}, deletedAt: newerTombstone };
+    const localLive = isLiveRecord(localDoc);
+    const remoteLive = isLiveRecord(remoteDoc);
+
+    if (!localLive) {
+      const localTombstone = localDoc.deletedAt;
+      if (!localTombstone) continue; // unreachable: !live implies a tombstone
+      if (
+        remoteLive &&
+        remoteDoc.revivedAt != null &&
+        compareHlc(remoteDoc.revivedAt.t, localTombstone.t) > 0
+      ) {
+        out[key] = canonicalRecord(remoteDoc);
+        continue;
+      }
+      // Still dead: propagate strictly newer tombstone clocks without
+      // resurrecting anything (any accompanying revival clock travels too).
+      if (remoteDoc.deletedAt && compareHlc(remoteDoc.deletedAt.t, localTombstone.t) > 0) {
+        const pulled: RecordDoc = { fields: {}, deletedAt: remoteDoc.deletedAt };
+        if (remoteDoc.revivedAt) pulled.revivedAt = remoteDoc.revivedAt;
+        out[key] = pulled;
+      }
       continue;
     }
+
+    if (!remoteLive) {
+      const remoteTombstone = remoteDoc.deletedAt;
+      if (!remoteTombstone) continue;
+      const localRevival = localDoc.revivedAt;
+      const kills = localRevival ? compareHlc(remoteTombstone.t, localRevival.t) > 0 : true;
+      if (kills) out[key] = { fields: {}, deletedAt: remoteTombstone };
+      continue;
+    }
+
+    // Both live: pull newer fields plus newer revival/tombstone clocks.
     const fields: Record<string, Envelope> = {};
     for (const [field, envelope] of Object.entries(remoteDoc.fields)) {
       const mine = localDoc.fields[field];
       if (!mine || compareHlc(mine.t, envelope.t) < 0) fields[field] = envelope;
     }
-    // Locally tombstoned records returned above, so any remote tombstone here
-    // is strictly newer than "no local tombstone".
-    const deletedAt = remoteDoc.deletedAt ?? null;
-    if (Object.keys(fields).length > 0 || deletedAt) out[key] = { fields, deletedAt };
+    let revivedAt = localDoc.revivedAt ?? null;
+    let revivalChanged = false;
+    if (remoteDoc.revivedAt && (!revivedAt || compareHlc(revivedAt.t, remoteDoc.revivedAt.t) < 0)) {
+      revivedAt = remoteDoc.revivedAt;
+      revivalChanged = true;
+    }
+    // A live local row emits deletedAt: null; the remote record may still
+    // carry an older tombstone merged from a third device. Pulling that
+    // tombstone back as metadata would create a pull loop, and liveness is
+    // already decided by revivedAt, so only fields and revival travel here.
+    if (Object.keys(fields).length === 0 && !revivalChanged) continue;
+    const pulled: RecordDoc = { fields, deletedAt: localDoc.deletedAt };
+    if (revivedAt) pulled.revivedAt = revivedAt;
+    out[key] = canonicalRecord(pulled);
   }
   return out;
 };

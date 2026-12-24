@@ -42,8 +42,9 @@ const createMemoryStore = (
       if (existing) {
         existing.fields = { ...existing.fields, ...record.fields };
         existing.updatedAt = Math.max(existing.updatedAt, now());
-        // Tombstones are sticky; revival uses a new id (ADR-0006).
-        existing.deleted = existing.deleted || record.deleted;
+        // ADR-0030 D1: the engine only sends a live record for a
+        // tombstoned id when a newer revival won the merge.
+        existing.deleted = record.deleted;
       } else {
         records.set(id, { ...record, fields: { ...record.fields } });
       }
@@ -104,6 +105,9 @@ const createMemoryStore = (
       await build.setFieldClocks(stamps);
       if (record.deleted) {
         await build.setClocks([[`${key}:deleted`, clock.now()]]);
+      } else if (existing?.deleted) {
+        // Re-import over a tombstone: explicit revival (ADR-0030 D1).
+        await build.setClocks([[`${key}:revived`, clock.now()]]);
       }
     },
   };
@@ -975,10 +979,11 @@ describe('sync engine', () => {
     expect(() => JSON.parse(written ?? '')).not.toThrow();
   });
 
-  it('reports a corrupt remote index without overwriting it', async () => {
+  it('copies a corrupt remote index aside, warns, and rebuilds it', async () => {
     const provider = createMemoryProvider();
     await provider.writeText('Hamesh/index.json', '{not json');
     const store = createMemoryStore('device-a', () => 1000);
+    await store.localEdit(bookRecord('a', 'Local', 1000));
 
     const report = await createSyncEngine({
       deviceId: 'device-a',
@@ -987,9 +992,117 @@ describe('sync engine', () => {
       providers: [provider],
     }).sync();
 
+    expect(report.ok).toBe(true);
+    expect(report.providers[0]?.warnings).toEqual(['INDEX_QUARANTINED']);
+    const entries = await provider.list('Hamesh');
+    const copy = entries.find((entry) => entry.name.startsWith('index.corrupt-'));
+    expect(copy).toBeDefined();
+    expect(await provider.readText(copy?.path ?? '')).toBe('{not json');
+    const rebuilt = JSON.parse((await provider.readText('Hamesh/index.json')) ?? '{}');
+    expect(rebuilt.books.a?.fields.title?.v).toBe('Local');
+  });
+
+  it('aborts without overwriting when copying a corrupt index aside fails', async () => {
+    const base = createMemoryProvider();
+    await base.writeText('Hamesh/index.json', '{not json');
+    const provider: StorageProvider = {
+      ...base,
+      async writeText(path, body) {
+        if (path.includes('index.corrupt-')) throw new ProviderError('disk full', 'UNKNOWN');
+        await base.writeText(path, body);
+      },
+    };
+    const store = createMemoryStore('device-a', () => 1000);
+    const report = await createSyncEngine({
+      deviceId: 'device-a',
+      clock: store.clock,
+      store,
+      providers: [provider],
+    }).sync();
     expect(report.ok).toBe(false);
     expect(report.providers[0]?.code).toBe('CORRUPT');
-    expect(await provider.readText('Hamesh/index.json')).toBe('{not json');
+    expect(await base.readText('Hamesh/index.json')).toBe('{not json');
+  });
+
+  it('stops on a newer schema index without touching it', async () => {
+    const provider = createMemoryProvider();
+    const newer = JSON.stringify({ schemaVersion: 99, devices: {}, books: {}, notes: {} });
+    await provider.writeText('Hamesh/index.json', newer);
+    const store = createMemoryStore('device-a', () => 1000);
+    const report = await createSyncEngine({
+      deviceId: 'device-a',
+      clock: store.clock,
+      store,
+      providers: [provider],
+    }).sync();
+    expect(report.ok).toBe(false);
+    expect(report.providers[0]?.code).toBe('SCHEMA');
+    expect(await provider.readText('Hamesh/index.json')).toBe(newer);
+  });
+
+  it('drops a malformed record, keeps the rest, and quarantines a copy', async () => {
+    const provider = createMemoryProvider();
+    const t = formatHlc({ physical: 500, counter: 0, deviceId: 'device-b' });
+    const raw = JSON.stringify({
+      schemaVersion: 2,
+      devices: {},
+      books: {
+        good: { fields: { title: { v: 'Keep', t } }, deletedAt: null },
+        bad: { fields: { title: { v: 'Drop', t: 'not-an-hlc' } }, deletedAt: null },
+      },
+      notes: {},
+    });
+    await provider.writeText('Hamesh/index.json', raw);
+    const store = createMemoryStore('device-a', () => 1000);
+    const report = await createSyncEngine({
+      deviceId: 'device-a',
+      clock: store.clock,
+      store,
+      providers: [provider],
+    }).sync();
+    expect(report.ok).toBe(true);
+    expect(report.providers[0]?.warnings).toEqual(['INDEX_QUARANTINED']);
+    expect(store.records.get('book:good')?.fields.title).toBe('Keep');
+    expect(store.records.get('book:bad')).toBeUndefined();
+    const copy = (await provider.list('Hamesh')).find((entry) =>
+      entry.name.startsWith('index.corrupt-'),
+    );
+    expect(await provider.readText(copy?.path ?? '')).toBe(raw);
+  });
+
+  it('does not let a remote tombstone wipe a local revival from the same round', async () => {
+    const provider = createMemoryProvider();
+    const store = createMemoryStore('device-a', () => 1000);
+    const local = bookRecord('r', 'Revived', 1000);
+    await store.localEdit(local);
+    // Seed a remote index with an older tombstone.
+    const oldT = formatHlc({ physical: 500, counter: 0, deviceId: 'device-b' });
+    await provider.writeText(
+      'Hamesh/index.json',
+      JSON.stringify({
+        schemaVersion: 2,
+        devices: {},
+        books: {
+          r: { fields: {}, deletedAt: { v: oldT, t: oldT } },
+        },
+        notes: {},
+      }),
+    );
+    // Delete then re-import: the local revival clock is newer than the
+    // remote tombstone (D1 explicit revival).
+    await store.localEdit({ id: 'r', kind: 'book', fields: {}, deleted: true, updatedAt: 1200 });
+    await store.localEdit({ ...local, deleted: false, updatedAt: 1500 });
+    const report = await createSyncEngine({
+      deviceId: 'device-a',
+      clock: store.clock,
+      store,
+      providers: [provider],
+    }).sync();
+    expect(report.ok).toBe(true);
+    expect(store.records.get('book:r')?.deleted).toBe(false);
+    const index = JSON.parse((await provider.readText('Hamesh/index.json')) ?? '{}');
+    expect(index.books.r?.revivedAt).toBeDefined();
+    expect(index.books.r?.fields.title?.v).toBe('Revived');
   });
 });
 
@@ -1191,5 +1304,250 @@ describe('group records (ADR-0025)', () => {
       providers: [provider],
     }).sync();
     expect(storeA.records.get('group:g1')?.deleted).toBe(true);
+  });
+});
+
+describe('ADR-0030 sync integrity', () => {
+  it('revives a deleted book on re-import and transfers its blob and cover again', async () => {
+    const provider = createMemoryProvider();
+    const bytes = new Uint8Array([1, 4, 9, 16]);
+    const sha = await sha256Hex(bytes);
+    const cover = new Uint8Array([5, 6, 7]);
+    let wall = 1000;
+    const now = () => wall;
+    const mapA = new Map<string, Uint8Array>();
+    const mapB = new Map<string, Uint8Array>();
+    const storeA = createMemoryStore('device-a', now, mapA);
+    const storeB = createMemoryStore('device-b', now, mapB);
+    const record: SyncRecord = {
+      id: 'revivable',
+      kind: 'book',
+      fields: { sha256: sha, ext: 'epub', title: 'Revivable', coverMime: 'image/png' },
+      deleted: false,
+      updatedAt: 1000,
+    };
+    const engineA = () =>
+      createSyncEngine({
+        deviceId: 'device-a',
+        clock: storeA.clock,
+        store: storeA,
+        providers: [provider],
+      });
+    const engineB = () =>
+      createSyncEngine({
+        deviceId: 'device-b',
+        clock: storeB.clock,
+        store: storeB,
+        providers: [provider],
+      });
+
+    await storeA.localEdit(record);
+    mapA.set(sha, bytes);
+    mapA.set(`cover:${sha}`, cover);
+    await engineA().sync();
+    expect((await provider.head(`Hamesh/books/${sha}/book.epub`))?.size).toBe(4);
+
+    wall = 2000;
+    await engineB().sync();
+    expect(storeB.records.get('book:revivable')?.deleted).toBe(false);
+    expect(mapB.get(sha)).toEqual(bytes);
+    expect(mapB.get(`cover:${sha}`)).toEqual(cover);
+
+    // Device A deletes the book: tombstone plus local file removal.
+    wall = 3000;
+    await storeA.localEdit({
+      id: 'revivable',
+      kind: 'book',
+      fields: {},
+      deleted: true,
+      updatedAt: 3000,
+    });
+    mapA.delete(sha);
+    mapA.delete(`cover:${sha}`);
+    await engineA().sync();
+    await engineB().sync();
+    expect(storeB.records.get('book:revivable')?.deleted).toBe(true);
+
+    // Device B re-imports the same bytes: explicit revival.
+    wall = 4000;
+    await storeB.localEdit({ ...record, updatedAt: 4000 });
+    expect(storeB.records.get('book:revivable')?.deleted).toBe(false);
+    // The provider lost the blob/cover meanwhile; B re-uploads them because
+    // the record is live again.
+    await provider.deleteFile(`Hamesh/books/${sha}/book.epub`);
+    await provider.deleteFile(`Hamesh/covers/${sha}`);
+    const roundB = await engineB().sync();
+    expect(roundB.ok).toBe(true);
+    expect(roundB.providers[0]?.uploadedBlobs).toBe(1);
+    expect(roundB.providers[0]?.uploadedCovers).toBe(1);
+    const indexAfterB = JSON.parse((await provider.readText('Hamesh/index.json')) ?? '{}');
+    expect(indexAfterB.books.revivable?.revivedAt).toBeDefined();
+    expect(indexAfterB.books.revivable?.fields?.title?.v).toBe('Revivable');
+
+    // Device A pulls the revival, fetches the blob/cover again, and is live.
+    wall = 5000;
+    const roundA = await engineA().sync();
+    expect(roundA.ok).toBe(true);
+    expect(roundA.providers[0]?.downloadedBlobs).toBe(1);
+    expect(roundA.providers[0]?.downloadedCovers).toBe(1);
+    expect(storeA.records.get('book:revivable')?.deleted).toBe(false);
+    expect(storeA.records.get('book:revivable')?.fields.title).toBe('Revivable');
+    expect(mapA.get(sha)).toEqual(bytes);
+    expect(mapA.get(`cover:${sha}`)).toEqual(cover);
+
+    // A third round converges: no transfers, no pulls.
+    wall = 6000;
+    const settled = await engineA().sync();
+    expect(settled.providers[0]).toMatchObject({
+      ok: true,
+      pulledRecords: 0,
+      uploadedBlobs: 0,
+      downloadedBlobs: 0,
+    });
+    expect(settled.providers[0]?.uploadedCovers).toBeUndefined();
+    expect(settled.providers[0]?.downloadedCovers).toBeUndefined();
+  });
+
+  it('restarts an unconditional commit when another writer clobbers it', async () => {
+    const base = createMemoryProvider();
+    const foreignT = formatHlc({ physical: 900, counter: 0, deviceId: 'device-x' });
+    let sabotaged = false;
+    const provider: StorageProvider = {
+      ...base,
+      writeTextConditional: undefined,
+      async writeText(path, body) {
+        if (path === 'Hamesh/index.json' && !sabotaged) {
+          sabotaged = true;
+          // Our write lands, then a competing writer overwrites it before
+          // the verification read.
+          await base.writeText(path, body);
+          await base.writeText(
+            path,
+            JSON.stringify({
+              schemaVersion: 2,
+              devices: {},
+              books: {
+                foreign: {
+                  fields: { title: { v: 'Foreign', t: foreignT } },
+                  deletedAt: null,
+                },
+              },
+              notes: {},
+            }),
+          );
+          return;
+        }
+        await base.writeText(path, body);
+      },
+      async head(path) {
+        return base.head(path);
+      },
+      async readText(path) {
+        return base.readText(path);
+      },
+    };
+    const store = createMemoryStore('device-a', () => 1000);
+    await store.localEdit(bookRecord('a', 'Local', 1000));
+    const report = await createSyncEngine({
+      deviceId: 'device-a',
+      clock: store.clock,
+      store,
+      providers: [provider],
+    }).sync();
+    expect(report.ok).toBe(true);
+    expect(report.providers[0]?.ok).toBe(true);
+    expect(report.providers[0]?.error).toBeUndefined();
+    const final = JSON.parse((await base.readText('Hamesh/index.json')) ?? '{}');
+    expect(final.books.a?.fields.title?.v).toBe('Local');
+    expect(final.books.foreign?.fields.title?.v).toBe('Foreign');
+  });
+
+  it('hydrates the clock from persisted clocks ahead of the wall clock', async () => {
+    const provider = createMemoryProvider();
+    const store = createMemoryStore('device-a', () => 1000);
+    const future = formatHlc({ physical: 9_999_999, counter: 0, deviceId: 'device-a' });
+    await store.setClocks([['book:x:deleted', future]]);
+    await createSyncEngine({
+      deviceId: 'device-a',
+      clock: store.clock,
+      store,
+      providers: [provider],
+    }).sync();
+    const index = JSON.parse((await provider.readText('Hamesh/index.json')) ?? '{}');
+    expect(String(index.devices['device-a']?.lastWrite?.t) > future).toBe(true);
+  });
+
+  it('transfers audio book blobs like any other format', async () => {
+    const provider = createMemoryProvider();
+    const bytes = new Uint8Array([8, 8, 8, 8]);
+    const sha = await sha256Hex(bytes);
+    const mapA = new Map<string, Uint8Array>();
+    const mapB = new Map<string, Uint8Array>();
+    const storeA = createMemoryStore('device-a', () => 1000, mapA);
+    const storeB = createMemoryStore('device-b', () => 2000, mapB);
+    await storeA.localEdit({
+      id: 'audio1',
+      kind: 'book',
+      fields: { sha256: sha, ext: 'audio', title: 'Audiobook' },
+      deleted: false,
+      updatedAt: 1000,
+    });
+    mapA.set(sha, bytes);
+    await createSyncEngine({
+      deviceId: 'device-a',
+      clock: storeA.clock,
+      store: storeA,
+      providers: [provider],
+    }).sync();
+    const report = await createSyncEngine({
+      deviceId: 'device-b',
+      clock: storeB.clock,
+      store: storeB,
+      providers: [provider],
+    }).sync();
+    expect(report.ok).toBe(true);
+    expect(report.providers[0]?.downloadedBlobs).toBe(1);
+    expect(mapB.get(sha)).toEqual(bytes);
+  });
+
+  it('does not read a local cover when the remote already has it', async () => {
+    const provider = createMemoryProvider();
+    const bytes = new Uint8Array([2, 2, 2]);
+    const sha = await sha256Hex(bytes);
+    const map = new Map<string, Uint8Array>();
+    const base = createMemoryStore('device-a', () => 1000, map);
+    map.set(sha, bytes);
+    map.set(`cover:${sha}`, new Uint8Array([3, 3, 3]));
+    await base.localEdit({
+      id: 'cover-book',
+      kind: 'book',
+      fields: { sha256: sha, ext: 'epub', title: 'Cover', coverMime: 'image/png' },
+      deleted: false,
+      updatedAt: 1000,
+    });
+    await createSyncEngine({
+      deviceId: 'device-a',
+      clock: base.clock,
+      store: base,
+      providers: [provider],
+    }).sync();
+    let coverReads = 0;
+    const wrapped: MemoryStore = {
+      ...base,
+      async coverFileStat() {
+        return true;
+      },
+      async coverFile(sha256) {
+        coverReads += 1;
+        return base.coverFile(sha256);
+      },
+    };
+    await createSyncEngine({
+      deviceId: 'device-a',
+      clock: base.clock,
+      store: wrapped,
+      providers: [provider],
+    }).sync();
+    expect(coverReads).toBe(0);
   });
 });

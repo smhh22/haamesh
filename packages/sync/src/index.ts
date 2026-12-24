@@ -49,6 +49,7 @@ export { createEncryptedProvider } from './encryptedProvider';
 export type {
   BookDownloadInput,
   BookDownloadResult,
+  RemoteClocks,
   SyncEngine,
   SyncKind,
   SyncOptions,
@@ -95,12 +96,14 @@ export {
   serverRedeemInvite,
   serverRevokeDevice,
 } from './hameshServerApi';
-export type { DeviceDoc, IndexDoc, RecordDoc } from './indexDoc';
+export type { DecodedIndexDoc, DeviceDoc, IndexDoc, RecordDoc } from './indexDoc';
 export {
   decodeIndexDoc,
+  decodeIndexDocWithReport,
   diffPull,
   emptyIndexDoc,
   encodeIndexDoc,
+  isLiveRecord,
   mergeAllIndexDocs,
   mergeIndexDoc,
   mergeRecordDoc,

@@ -1,0 +1,22 @@
+services:
+  hamesh-server:
+    build: .
+    image: hamesh-server:local
+    restart: unless-stopped
+    # Publish to loopback only; put a TLS-terminating reverse proxy (Caddy,
+    # nginx) in front for phones and other devices. Clients require HTTPS for
+    # every non-loopback URL.
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      HAMESH_DATA_DIR: /data
+      HAMESH_LISTEN: 0.0.0.0:8787
+      # HAMESH_MAX_OBJECT_BYTES: "536870912"
+      # HAMESH_DEFAULT_QUOTA_BYTES: "10737418240"
+      # HAMESH_PAIRING_TTL_SECS: "600"
+      # HAMESH_WORKERS: "8"
+    volumes:
+      - hamesh-data:/data
+
+volumes:
+  hamesh-data:

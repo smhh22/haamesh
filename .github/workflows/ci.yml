@@ -20,6 +20,7 @@ jobs:
       web: ${{ steps.filter.outputs.web }}
       desktop: ${{ steps.filter.outputs.desktop }}
       workflows: ${{ steps.filter.outputs.workflows }}
+      server: ${{ steps.filter.outputs.server }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,6 +50,8 @@ jobs:
               - 'Cargo.lock'
             workflows:
               - '.github/workflows/**'
+            server:
+              - 'server/**'
 
   workflows:
     needs: changes
@@ -60,6 +63,23 @@ jobs:
       - name: Validate workflow YAML
         run: |
           ruby -e 'require "yaml"; Dir[".github/workflows/*.yml"].each { |file| YAML.load_file(file); puts "ok #{file}" }'
+
+
+  server:
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: server
+      - run: cargo fmt --manifest-path server/Cargo.toml -- --check
+      - run: cargo test --manifest-path server/Cargo.toml --locked
 
   web:
     needs: changes

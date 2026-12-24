@@ -18,3 +18,15 @@ it.
 ## Planned dependencies
 
 - **foliate-js** — MIT. Will be pinned and wrapped by `packages/engine`.
+
+## Server binary (`hamesh-server`)
+
+The optional self-hosted server is built from crates under their own licenses:
+
+- **hyper**, **tokio**, **hyper-util**, **http-body-util**, **bytes**,
+  **tokio-util**, **rusqlite** — MIT. SQLite itself is public domain.
+- **futures-util**, **argon2**, **sha2**, **serde**, **serde_json**, **base64**,
+  **getrandom** — MIT or Apache-2.0.
+
+License texts travel with each crate; include them with any source or binary
+redistribution of `server/`.

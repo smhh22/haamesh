@@ -3,7 +3,6 @@
  * passphrase-derived Argon2id KEK and by a one-time recovery key. The bundle
  * is stored on the server as opaque JSON; only clients can unwrap it.
  */
-import { argon2id } from 'hash-wasm';
 import { type Bytes, b64urlDecode, b64urlEncode, randomBytes, toBytes, utf8Encode } from './bytes';
 
 export const LIBRARY_KEY_BYTES = 32;
@@ -166,6 +165,8 @@ export const parseLibraryKeyBundle = (value: unknown): LibraryKeyBundle => {
 };
 
 const deriveKek = async (passphrase: string, kdf: Argon2idKdf): Promise<CryptoKey> => {
+  // Load the WebAssembly module on demand so app startup does not pay for it.
+  const { argon2id } = await import('hash-wasm');
   const salt = b64urlDecode(kdf.salt);
   const derived = await argon2id({
     password: utf8Encode(passphrase),

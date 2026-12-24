@@ -5,6 +5,7 @@ import { isLocalFolderAvailable, pickSyncFolder } from '../services/localFolderF
 import { isSftpAvailable } from '../services/sftpFs';
 import {
   completeDropboxConnect,
+  isAndroidPlatform,
   isProviderConfigured,
   loadSyncConfig,
   newProvider,
@@ -19,6 +20,7 @@ import {
   testSyncConnection,
   WEBDAV_PRESETS,
 } from '../services/syncService';
+import { HameshServerFields } from './HameshServerFields';
 
 interface SyncSettingsProps {
   /** The settings dialog renders its own section title; hide ours there. */
@@ -169,6 +171,16 @@ export const SyncSettings = ({ showHeading = true, showLede = true }: SyncSettin
     : t('sync.never');
 
   const addOptions = [
+    ...(!isAndroidPlatform()
+      ? [
+          {
+            value: 'hamesh-server',
+            label: t('sync.addHameshServer'),
+            kind: 'hamesh-server' as const,
+            overrides: {},
+          },
+        ]
+      : []),
     {
       value: 'webdav:generic',
       label: t('sync.webdavGeneric'),
@@ -273,7 +285,9 @@ export const SyncSettings = ({ showHeading = true, showLede = true }: SyncSettin
                   ? t('sync.providerSyncthing')
                   : provider.kind === 'local-folder'
                     ? t('sync.providerLocalFolder')
-                    : provider.label}
+                    : provider.kind === 'hamesh-server'
+                      ? t('sync.providerHameshServer')
+                      : provider.label}
               </label>
               <span className={`sync-status is-${status.key}`}>{status.label}</span>
               <button
@@ -284,6 +298,13 @@ export const SyncSettings = ({ showHeading = true, showLede = true }: SyncSettin
                 {t('sync.remove')}
               </button>
             </div>
+
+            {provider.kind === 'hamesh-server' ? (
+              <HameshServerFields
+                provider={provider}
+                patchProvider={(patch) => patchProvider(provider.id, patch)}
+              />
+            ) : null}
 
             {provider.kind === 'sftp' ? (
               <>

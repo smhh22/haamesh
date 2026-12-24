@@ -6,6 +6,7 @@
     "switch": "Switch to Persian"
   },
   "library": {
+    "alreadyInLibrary": "This book is already in your library.",
     "heading": "Library",
     "empty": "No books yet.",
     "drop": "Drop EPUB, PDF, or Markdown files here, or use Import.",
@@ -80,6 +81,7 @@
     "gridView": "Grid view",
     "noResults": "No books match this search.",
     "errors": {
+      "ALREADY_IN_LIBRARY": "This book is already in your library.",
       "INVALID_FILE": "That file is empty or unreadable.",
       "UNSUPPORTED_FORMAT": "Only EPUB, PDF, or Markdown files are supported in this build.",
       "CRYPTO_UNAVAILABLE": "Book hashing needs HTTPS or localhost.",
@@ -403,6 +405,7 @@
       "pairJoinerWaiting": "Waiting for approval on the unlocked device…",
       "pairJoinerSas": "Verification code — it must match the other device",
       "errors": {
+        "UNSUPPORTED": "This format cannot be downloaded.",
         "generic": "Something went wrong. Try again.",
         "invalid_credentials": "Wrong username or password.",
         "invalid_invite": "This invite code is invalid or has expired.",

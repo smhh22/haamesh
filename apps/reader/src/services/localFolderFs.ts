@@ -55,6 +55,13 @@ export const createLocalFolderFs = (): FolderFs => ({
   async exists(relative) {
     return invokeFs<boolean>('sync_fs_exists', { relative });
   },
+  async readFileOrNull(relative) {
+    const data = await invokeFs<number[] | null>('sync_fs_read', { relative });
+    return data === null ? null : Uint8Array.from(data);
+  },
+  async stat(relative) {
+    return invokeFs<number | null>('sync_fs_stat', { relative });
+  },
   async remove(relative) {
     await invokeFs<null>('sync_fs_remove', { relative });
   },

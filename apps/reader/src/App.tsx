@@ -111,6 +111,7 @@ import {
   isProviderConfigured,
   loadSyncConfig,
   runSync,
+  waitForFreshSyncForOpen,
 } from './services/syncService';
 import { useLibraryStore } from './stores/libraryStore';
 import { useReadingStore } from './stores/readingStore';
@@ -180,6 +181,7 @@ export const App = () => {
     | 'URL_FAILED'
     | 'DOWNLOAD_FAILED'
     | 'LINK_TOO_LARGE'
+    | 'ALREADY_IN_LIBRARY'
     | null
   >(null);
   const [openingBookId, setOpeningBookId] = useState<string | null>(null);
@@ -772,7 +774,11 @@ export const App = () => {
         try {
           const imported = await importBookFile(file);
           addBook(imported.record);
-          await persistBook(imported.record, imported.file, imported.cover);
+          const persisted = await persistBook(imported.record, imported.file, imported.cover);
+          if (!persisted.persisted) {
+            setErrorCode('ALREADY_IN_LIBRARY');
+            continue;
+          }
           void storeBookTexts(imported.record.id, imported.file);
         } catch (error) {
           setErrorCode(error instanceof ImportError ? error.code : 'UNKNOWN');
@@ -894,7 +900,16 @@ export const App = () => {
         try {
           const importedBook = await importBookFile(entry.file);
           addBook(importedBook.record);
-          await persistBook(importedBook.record, importedBook.file, importedBook.cover);
+          const persisted = await persistBook(
+            importedBook.record,
+            importedBook.file,
+            importedBook.cover,
+          );
+          if (!persisted.persisted) {
+            setErrorCode('ALREADY_IN_LIBRARY');
+            done += 1;
+            continue;
+          }
           void storeBookTexts(importedBook.record.id, importedBook.file);
           const group = entry.groupPath ? (created.get(entry.groupPath) ?? null) : null;
           if (group) {
@@ -941,12 +956,17 @@ export const App = () => {
         const probe = await probeLink(parsed);
         const record = await pendingBookRecord(parsed, probe);
         addBook(record);
-        await persistPendingBook(record);
+        const persisted = await persistPendingBook(record);
+        if (!persisted.persisted) setErrorCode('ALREADY_IN_LIBRARY');
         return;
       }
       const imported = await importBookFromUrl(url, syncVia);
       addBook(imported.record);
-      await persistBook(imported.record, imported.file, imported.cover);
+      const persisted = await persistBook(imported.record, imported.file, imported.cover);
+      if (!persisted.persisted) {
+        setErrorCode('ALREADY_IN_LIBRARY');
+        return;
+      }
       void storeBookTexts(imported.record.id, imported.file);
     } catch (error) {
       setErrorCode(
@@ -1224,6 +1244,9 @@ export const App = () => {
     setOpeningBookId(book.id);
     setErrorCode(null);
     try {
+      // ADR-0030 D4: resolve the first locator from fresh sync state when the
+      // last successful round is stale (bounded to 3 s).
+      await waitForFreshSyncForOpen();
       // A freshly imported book still sits in the runtime cache; the derived
       // set may lag one render behind, so the cache check comes first.
       let target = book;
@@ -1963,7 +1986,9 @@ export const App = () => {
           ) : null}
           {errorCode ? (
             <p className="error" role="alert">
-              {t(`library.errors.${errorCode}`)}
+              {errorCode === 'ALREADY_IN_LIBRARY'
+                ? t('library.alreadyInLibrary')
+                : t(`library.errors.${errorCode}`)}
             </p>
           ) : null}
 

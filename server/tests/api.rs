@@ -88,13 +88,11 @@ impl TestResponse {
     }
 }
 
-fn read_response(stream: &mut TcpStream) -> TestResponse {
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).expect("read response");
+fn parse_response(raw: Vec<u8>) -> TestResponse {
     let split = raw
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
-        .expect("response header terminator");
+        .unwrap_or_else(|| panic!("response header terminator missing ({} bytes)", raw.len()));
     let head = String::from_utf8_lossy(&raw[..split]).to_string();
     let mut lines = head.split("\r\n");
     let status_line = lines.next().expect("status line");
@@ -115,6 +113,12 @@ fn read_response(stream: &mut TcpStream) -> TestResponse {
         headers,
         body: raw[split + 4..].to_vec(),
     }
+}
+
+fn read_response(stream: &mut TcpStream) -> TestResponse {
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    parse_response(raw)
 }
 
 fn raw_request(
@@ -162,16 +166,27 @@ fn chunked_request(
         head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str("\r\n");
-    stream.write_all(head.as_bytes()).expect("write head");
-    for chunk in chunks {
-        stream
-            .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
-            .expect("chunk size");
-        stream.write_all(chunk).expect("chunk body");
-        stream.write_all(b"\r\n").expect("chunk end");
+    // A limit rejection can make the server respond and close the connection
+    // while the client is still writing chunks; that is expected, so writes
+    // stop on the first error and the response is parsed regardless.
+    if stream.write_all(head.as_bytes()).is_ok() {
+        let mut closed = false;
+        for chunk in chunks {
+            if stream
+                .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                .is_err()
+                || stream.write_all(chunk).is_err()
+                || stream.write_all(b"\r\n").is_err()
+            {
+                closed = true;
+                break;
+            }
+        }
+        if !closed {
+            let _ = stream.write_all(b"0\r\n\r\n");
+        }
     }
-    stream.write_all(b"0\r\n\r\n").expect("final chunk");
-    stream.flush().expect("flush");
+    let _ = stream.flush();
     read_response(&mut stream)
 }
 

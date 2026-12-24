@@ -323,6 +323,9 @@ importers:
       '@hamesh/storage':
         specifier: workspace:*
         version: link:../storage
+      hash-wasm:
+        specifier: ^4.13.0
+        version: 4.13.0
     devDependencies:
       fast-check:
         specifier: ^4.10.2
@@ -1154,6 +1157,9 @@ packages:
 
   graceful-fs@4.2.11:
     resolution: {integrity: sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ==}
+
+  hash-wasm@4.13.0:
+    resolution: {integrity: sha512-GrWl7wsV46fKIXQZB5ebskLZLAmKL6d9RS0fspCxDeQyjoNu1AfTJTMLPOJyfzaQm0ldFiwFN21/w+sE/kgEFQ==}
 
   html-encoding-sniffer@7.0.0:
     resolution: {integrity: sha512-UikN5yr7xsCDAq87Or5or0PAlD3HJJOKVzM05az588WnpDJ4Ux7a2A53Qi6gofGg2/EtvF/H4hCi/TXfCW4Y6w==}
@@ -2233,6 +2239,8 @@ snapshots:
     optional: true
 
   graceful-fs@4.2.11: {}
+
+  hash-wasm@4.13.0: {}
 
   html-encoding-sniffer@7.0.0:
     dependencies:

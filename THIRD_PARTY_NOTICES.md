@@ -30,3 +30,8 @@ The optional self-hosted server is built from crates under their own licenses:
 
 License texts travel with each crate; include them with any source or binary
 redistribution of `server/`.
+
+## Client cryptography
+
+- **hash-wasm** 4.13.0 — MIT. WebAssembly Argon2id used for the server
+  provider's library-passphrase key derivation. Shipped inside the app bundle.

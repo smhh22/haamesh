@@ -29,6 +29,7 @@ import {
   getSyncClock,
   markBookBlobNeeded,
   reloadLibraryFromStorage,
+  sweepOrphanBookFiles,
 } from './libraryPersistence';
 import { createLocalFolderFs, isLocalFolderAvailable, restoreSyncRoot } from './localFolderFs';
 import { connectSftp, createSftpFs, isSftpAvailable } from './sftpFs';
@@ -772,19 +773,65 @@ export const initAutoSync = (): (() => void) => {
     if (document.visibilityState === 'visible') void autoSync();
   }, AUTO_SYNC_INTERVAL_MS);
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
+  let resumeTimer: ReturnType<typeof setTimeout> | null = null;
   const onHide = () => {
-    if (document.visibilityState !== 'hidden') return;
-    if (hideTimer) clearTimeout(hideTimer);
-    hideTimer = setTimeout(() => void autoSync(), 2000);
+    if (document.visibilityState === 'hidden') {
+      if (hideTimer) clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => void autoSync(), 2000);
+      return;
+    }
+    // ADR-0030 D4: a round on resume (visible/online), debounced 1.5 s and
+    // skipped when the last successful round is under 30 s old.
+    const status = syncStatus();
+    const lastSuccess = status.lastReport?.ok ? (status.lastSyncAt ?? 0) : 0;
+    if (Date.now() - lastSuccess < 30_000) return;
+    if (resumeTimer) clearTimeout(resumeTimer);
+    resumeTimer = setTimeout(() => void autoSync(), 1500);
+  };
+  const onOnline = () => {
+    const status = syncStatus();
+    const lastSuccess = status.lastReport?.ok ? (status.lastSyncAt ?? 0) : 0;
+    if (Date.now() - lastSuccess < 30_000) return;
+    if (resumeTimer) clearTimeout(resumeTimer);
+    resumeTimer = setTimeout(() => void autoSync(), 1500);
   };
   document.addEventListener('visibilitychange', onHide);
-  window.addEventListener('pagehide', () => void autoSync());
+  window.addEventListener('online', onOnline);
+  const onPageHide = () => void autoSync();
+  window.addEventListener('pagehide', onPageHide);
   return () => {
     clearTimeout(firstRound);
     clearInterval(interval);
     document.removeEventListener('visibilitychange', onHide);
+    window.removeEventListener('online', onOnline);
+    window.removeEventListener('pagehide', onPageHide);
     if (hideTimer) clearTimeout(hideTimer);
+    if (resumeTimer) clearTimeout(resumeTimer);
   };
+};
+
+/**
+ * ADR-0030 D4 open gate: opening a book awaits a metadata round for at most
+ * 3 s when sync is configured and the last successful round is over 60 s old,
+ * so the reader resolves its first locator from fresh state.
+ */
+export const waitForFreshSyncForOpen = async (maxWaitMs = 3000): Promise<void> => {
+  const config = loadSyncConfig();
+  if (!config.providers.some((provider) => provider.enabled && isProviderConfigured(provider))) {
+    return;
+  }
+  const status = syncStatus();
+  const lastSuccess = status.lastReport?.ok ? (status.lastSyncAt ?? 0) : 0;
+  if (Date.now() - lastSuccess < 60_000) return;
+  await Promise.race([
+    runSync(config, { blobs: 'metadata' }).then(
+      () => undefined,
+      () => undefined,
+    ),
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, maxWaitMs);
+    }),
+  ]);
 };
 
 // One round at a time per install: manual clicks, the timer, and page-hide
@@ -880,10 +927,14 @@ const runSyncRound = async (config: SyncConfig, options: SyncRoundOptions): Prom
   );
   if (changed) {
     await reloadLibraryFromStorage();
-    if (report.providers.some((item) => item.downloadedBlobs > 0)) {
+    if (
+      report.providers.some((item) => item.downloadedBlobs > 0 || (item.downloadedCovers ?? 0) > 0)
+    ) {
       await extractMissingBookTexts();
     }
   }
+  // ADR-0030 D7: sweep app-managed files whose book row is gone.
+  await sweepOrphanBookFiles().catch(() => undefined);
   return report;
 };
 
@@ -899,8 +950,9 @@ export interface BookDownloadOutcome {
  * book's source link for URL-synced books. File presence stays device-local.
  */
 export const downloadBook = async (book: BookRecord): Promise<BookDownloadOutcome> => {
-  if (book.format !== 'epub' && book.format !== 'pdf') {
-    return { ok: false, code: 'INTEGRITY' };
+  // ADR-0030 D6: audio downloads like any blob; video stays device-local.
+  if (book.format === 'video') {
+    return { ok: false, code: 'UNSUPPORTED' };
   }
   const { providers } = await providersFromConfig(loadSyncConfig());
   const storage = getActiveStorage();

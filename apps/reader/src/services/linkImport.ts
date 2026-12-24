@@ -392,7 +392,12 @@ export const materializePendingBook = async (
     addedAt: book.addedAt,
   };
   useLibraryStore.getState().addBook(record);
-  await persistBook(record, imported.file, imported.cover);
+  const persisted = await persistBook(record, imported.file, imported.cover);
+  if (!persisted.persisted) {
+    await deletePersistedBook(book);
+    useLibraryStore.getState().removeBook(book.id);
+    return { book: persisted.existing, deduped: true };
+  }
   if (record.groupId) {
     const group = useLibraryStore.getState().groups.find((item) => item.id === record.groupId);
     if (group) {

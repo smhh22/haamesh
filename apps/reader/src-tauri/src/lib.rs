@@ -432,6 +432,20 @@ fn sync_fs_exists(
     Ok(path.exists())
 }
 
+/// Size-only stat for sync `head`: avoids reading a whole book (ADR-0030 D13).
+#[tauri::command]
+fn sync_fs_stat(
+    state: tauri::State<'_, SyncRootState>,
+    relative: String,
+) -> Result<Option<u64>, String> {
+    let path = resolve_sync_path(&state, &relative)?;
+    match fs::metadata(path) {
+        Ok(metadata) => Ok(Some(metadata.len())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 #[tauri::command]
 fn sync_fs_mkdir(state: tauri::State<'_, SyncRootState>, relative: String) -> Result<(), String> {
     let path = resolve_sync_path(&state, &relative)?;
@@ -1148,6 +1162,7 @@ pub fn run() {
             sync_fs_read,
             sync_fs_write,
             sync_fs_exists,
+            sync_fs_stat,
             sync_fs_mkdir,
             sync_fs_remove,
             sync_fs_list,

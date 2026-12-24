@@ -30,6 +30,6 @@ export const importInitialFile = async (): Promise<BookRecord | null> => {
 
   const imported = await importBookFile(file);
   useLibraryStore.getState().addBook(imported.record);
-  await persistBook(imported.record, imported.file, imported.cover);
-  return imported.record;
+  const persisted = await persistBook(imported.record, imported.file, imported.cover);
+  return persisted.persisted ? imported.record : persisted.existing;
 };

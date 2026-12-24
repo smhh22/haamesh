@@ -12,8 +12,15 @@ import type { GroupDeletionPlan } from '../library/groups';
 import { useLibraryStore } from '../stores/libraryStore';
 import { useNotesStore } from '../stores/notesStore';
 import { useReadingStore } from '../stores/readingStore';
-import { cachedBookHashes, getBookFile, rememberBookFile } from './bookFiles';
+import {
+  cachedBookHashes,
+  getBookFile,
+  rememberBookFile,
+  sweepOrphanBookFilesFromStore,
+  withActiveBookFile,
+} from './bookFiles';
 import { createDataStore } from './dataStore';
+import { enqueuePersistence } from './persistenceQueue';
 import { type ActiveStorage, createActiveStorage } from './sqlStorage';
 import { markStartup } from './startupTrace';
 import { getOrCreateDeviceId, stampFieldClocks, stampRecordClock } from './syncStore';
@@ -45,6 +52,12 @@ let syncClock: HybridLogicalClock | null = null;
 
 const bookPath = (hash: string, format: BookRecord['format']): string => `books/${hash}.${format}`;
 const coverPath = (hash: string): string => `covers/${hash}`;
+const equalValue = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+export interface PersistBookResult {
+  persisted: boolean;
+  existing: BookRecord;
+}
 
 const toArrayBuffer = (bytes: Uint8Array): ArrayBuffer => {
   const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength));
@@ -135,6 +148,28 @@ export const initLibraryPersistence = async (): Promise<void> => {
   markStartup('sql-storage-open');
   if (sql) {
     activeStorage = sql;
+    // ADR-0030 D5: hydrate the HLC from persisted clocks at startup so a
+    // wall-clock regression cannot mint stamps below existing ones.
+    if (syncClock) {
+      const records = await sql.clocks.list();
+      const fields = await sql.clocks.listFields();
+      let max: string | null = null;
+      for (const value of Object.values(records)) {
+        if (max === null || value > max) max = value;
+      }
+      for (const bucket of Object.values(fields)) {
+        for (const value of Object.values(bucket)) {
+          if (max === null || value > max) max = value;
+        }
+      }
+      if (max !== null) {
+        try {
+          syncClock.observe(max);
+        } catch {
+          // Malformed legacy clock; ignore rather than fail startup.
+        }
+      }
+    }
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') void activeStorage?.flush();
@@ -167,82 +202,126 @@ const persistNow = async (): Promise<void> => {
 };
 
 /** Write a newly imported book's bytes and cover, then commit both stores. */
+/**
+ * Write a newly imported book's bytes and cover, then commit both stores.
+ * ADR-0030 D8: identical bytes already in the library is a no-op (existing
+ * metadata, group and clocks stay untouched). A tombstoned id revives
+ * explicitly (D1).
+ */
 export const persistBook = async (
   book: BookRecord,
   file: File,
   cover: Blob | null,
-): Promise<void> => {
-  if (store) {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    await store.write(bookPath(book.hash, book.format), bytes);
-
-    if (cover) {
-      await store.write(coverPath(book.hash), new Uint8Array(await cover.arrayBuffer()));
+): Promise<PersistBookResult> =>
+  enqueuePersistence(async () => {
+    if (activeStorage) {
+      const existing = await activeStorage.storage.books.get(book.id);
+      if (existing) return { persisted: false, existing };
     }
-  }
-
-  await activeStorage?.storage.books.upsert(book);
-  if (activeStorage && syncClock) {
-    // Re-importing a previously deleted file revives it locally: drop the
-    // record-level tombstone so the next sync does not delete it again.
-    await activeStorage.clocks.remove([`book:${book.id}:deleted`]);
-    await stampFieldClocks(activeStorage.clocks, syncClock, `book:${book.id}`, BOOK_SYNC_FIELDS);
-  }
-  await activeStorage?.flush();
-  await persistNow();
-};
+    let revive = false;
+    if (activeStorage) {
+      const clocks = await activeStorage.clocks.list();
+      revive = `book:${book.id}:deleted` in clocks;
+    }
+    if (store) {
+      await withActiveBookFile(book.hash, async () => {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        await store?.write(bookPath(book.hash, book.format), bytes);
+        if (cover) {
+          await store?.write(coverPath(book.hash), new Uint8Array(await cover.arrayBuffer()));
+        }
+      });
+    }
+    await activeStorage?.storage.books.upsert(book);
+    if (activeStorage && syncClock) {
+      if (revive) {
+        await stampRecordClock(activeStorage.clocks, syncClock, `book:${book.id}:revived`);
+      }
+      await activeStorage.clocks.remove([`book:${book.id}:deleted`]);
+      await stampFieldClocks(activeStorage.clocks, syncClock, `book:${book.id}`, BOOK_SYNC_FIELDS);
+    }
+    await activeStorage?.flush();
+    await persistNow();
+    return { persisted: true, existing: book };
+  });
 
 /**
  * Persist a link-only pending record (ADR-0026). Pending records have no
  * bytes yet, so this only writes the metadata row and its synced fields.
  */
-export const persistPendingBook = async (book: BookRecord): Promise<void> => {
-  await activeStorage?.storage.books.upsert(book);
-  if (activeStorage && syncClock) {
-    await activeStorage.clocks.remove([`book:${book.id}:deleted`]);
-    await stampFieldClocks(activeStorage.clocks, syncClock, `book:${book.id}`, BOOK_SYNC_FIELDS);
-  }
-  await activeStorage?.flush();
-  await persistNow();
-};
+/**
+ * Persist a link-only pending record (ADR-0026). Pending records have no
+ * bytes yet, so this only writes the metadata row and its synced fields.
+ * A live record with the same id is never wiped by a re-import (ADR-0030 D8).
+ */
+export const persistPendingBook = async (book: BookRecord): Promise<PersistBookResult> =>
+  enqueuePersistence(async () => {
+    if (activeStorage) {
+      const existing = await activeStorage.storage.books.get(book.id);
+      if (existing) return { persisted: false, existing };
+    }
+    let revive = false;
+    if (activeStorage) {
+      const clocks = await activeStorage.clocks.list();
+      revive = `book:${book.id}:deleted` in clocks;
+    }
+    await activeStorage?.storage.books.upsert(book);
+    if (activeStorage && syncClock) {
+      if (revive) {
+        await stampRecordClock(activeStorage.clocks, syncClock, `book:${book.id}:revived`);
+      }
+      await activeStorage.clocks.remove([`book:${book.id}:deleted`]);
+      await stampFieldClocks(activeStorage.clocks, syncClock, `book:${book.id}`, BOOK_SYNC_FIELDS);
+    }
+    await activeStorage?.flush();
+    await persistNow();
+    return { persisted: true, existing: book };
+  });
 
 /**
  * Rescue signalling for url-mode books (ADR-0026). When a device cannot fetch
  * a book from its source link it asks the sync fleet for the bytes; any device
  * holding the file uploads it once. The identifiers object carries both flags.
  */
-export const markBookBlobNeeded = async (book: BookRecord): Promise<void> => {
-  if (book.identifiers.syncVia !== 'url' || book.identifiers.blobNeeded === '1') return;
-  const updated: BookRecord = {
-    ...book,
-    identifiers: { ...book.identifiers, blobNeeded: '1' },
-    updatedAt: Date.now(),
-  };
-  await activeStorage?.storage.books.upsert(updated);
-  if (activeStorage && syncClock) {
-    await stampFieldClocks(activeStorage.clocks, syncClock, `book:${book.id}`, ['identifiers']);
-  }
-  await activeStorage?.flush();
-  await persistNow();
-};
+export const markBookBlobNeeded = async (book: BookRecord): Promise<void> =>
+  enqueuePersistence(async () => {
+    if (book.identifiers.syncVia !== 'url' || book.identifiers.blobNeeded === '1') return;
+    const updated: BookRecord = {
+      ...book,
+      identifiers: { ...book.identifiers, blobNeeded: '1' },
+      updatedAt: Date.now(),
+    };
+    await activeStorage?.storage.books.upsert(updated);
+    if (activeStorage && syncClock) {
+      await stampFieldClocks(activeStorage.clocks, syncClock, `book:${book.id}`, ['identifiers']);
+    }
+    await activeStorage?.flush();
+    await persistNow();
+  });
 
-export const clearBookBlobNeeded = async (book: BookRecord): Promise<void> => {
-  if (book.identifiers.blobNeeded !== '1') return;
-  const { blobNeeded: _removed, ...identifiers } = book.identifiers;
-  void _removed;
-  const updated: BookRecord = { ...book, identifiers, updatedAt: Date.now() };
-  await activeStorage?.storage.books.upsert(updated);
-  if (activeStorage && syncClock) {
-    await stampFieldClocks(activeStorage.clocks, syncClock, `book:${book.id}`, ['identifiers']);
-  }
-  await activeStorage?.flush();
-  await persistNow();
-};
+export const clearBookBlobNeeded = async (book: BookRecord): Promise<void> =>
+  enqueuePersistence(async () => {
+    if (book.identifiers.blobNeeded !== '1') return;
+    const { blobNeeded: _removed, ...identifiers } = book.identifiers;
+    void _removed;
+    const updated: BookRecord = { ...book, identifiers, updatedAt: Date.now() };
+    await activeStorage?.storage.books.upsert(updated);
+    if (activeStorage && syncClock) {
+      await stampFieldClocks(activeStorage.clocks, syncClock, `book:${book.id}`, ['identifiers']);
+    }
+    await activeStorage?.flush();
+    await persistNow();
+  });
 
 /**
  * Persist a book details edit (ADR-0013, plus language/direction overrides).
  * Only the fields present in `organization` are stamped, so a concurrent
  * progress write on another device is not clobbered.
+ */
+/**
+ * Persist a book details edit (ADR-0013, plus language/direction overrides).
+ * ADR-0030 D9: only fields whose stored value actually changed are stamped,
+ * so concurrent edits to different fields both survive.
  */
 export const persistBookOrganization = async (
   book: BookRecord,
@@ -257,36 +336,67 @@ export const persistBookOrganization = async (
     language?: string | null;
     direction?: Direction;
   },
-): Promise<void> => {
-  const updated: BookRecord = { ...book, ...organization, updatedAt: Date.now() };
-  await activeStorage?.storage.books.upsert(updated);
-  if (activeStorage && syncClock) {
-    const stamped: string[] = ['category', 'tags'];
-    if (organization.language !== undefined) stamped.push('language');
-    if (organization.direction !== undefined) stamped.push('direction');
-    if (organization.title !== undefined) stamped.push('title');
-    if (organization.authors !== undefined) stamped.push('authors');
-    if (organization.series !== undefined) stamped.push('series');
-    if (organization.publisher !== undefined) stamped.push('publisher');
-    if (organization.groupId !== undefined) stamped.push('groupId');
-    await stampFieldClocks(activeStorage.clocks, syncClock, `book:${book.id}`, stamped);
-  }
-  await activeStorage?.flush();
-  // The JSON manifest remains the reload fallback; keep it in step.
-  await persistNow();
-};
+): Promise<void> =>
+  enqueuePersistence(async () => {
+    const current = (await activeStorage?.storage.books.get(book.id)) ?? book;
+    const updated: BookRecord = { ...book, ...organization, updatedAt: Date.now() };
+    const changed: string[] = [];
+    if (organization.category !== current.category) changed.push('category');
+    if (!equalValue(organization.tags, current.tags)) changed.push('tags');
+    if (organization.language !== undefined && organization.language !== current.language) {
+      changed.push('language');
+    }
+    if (organization.direction !== undefined && organization.direction !== current.direction) {
+      changed.push('direction');
+    }
+    if (organization.title !== undefined && organization.title !== current.title) {
+      changed.push('title');
+    }
+    if (organization.authors !== undefined && !equalValue(organization.authors, current.authors)) {
+      changed.push('authors');
+    }
+    if (organization.series !== undefined && organization.series !== current.series) {
+      changed.push('series');
+    }
+    if (organization.publisher !== undefined && organization.publisher !== current.publisher) {
+      changed.push('publisher');
+    }
+    if (organization.groupId !== undefined && organization.groupId !== current.groupId) {
+      changed.push('groupId');
+    }
+    if (changed.length === 0) return;
+    await activeStorage?.storage.books.upsert(updated);
+    if (activeStorage && syncClock) {
+      await stampFieldClocks(activeStorage.clocks, syncClock, `book:${book.id}`, changed);
+    }
+    await activeStorage?.flush();
+    // The JSON manifest remains the reload fallback; keep it in step.
+    await persistNow();
+  });
 
 /** Persist a group create/edit (name, category, member order) — ADR-0025. */
-export const persistGroup = async (group: BookGroupRecord): Promise<void> => {
-  const clock = syncClock;
-  await activeStorage?.storage.groups.upsert(group);
-  if (activeStorage && clock) {
-    await stampFieldClocks(activeStorage.clocks, clock, `group:${group.id}`, GROUP_SYNC_FIELDS);
-  }
-  useLibraryStore.getState().upsertGroup(group);
-  await activeStorage?.flush();
-  schedulePersist();
-};
+/** Persist a group create/edit (name, category, member order) — ADR-0025/0030 D9. */
+export const persistGroup = async (group: BookGroupRecord): Promise<void> =>
+  enqueuePersistence(async () => {
+    const clock = syncClock;
+    const existing = (await activeStorage?.storage.groups.get(group.id)) ?? null;
+    const changed: string[] = [];
+    if (!existing) {
+      changed.push(...GROUP_SYNC_FIELDS);
+    } else {
+      if (existing.name !== group.name) changed.push('name');
+      if (existing.category !== group.category) changed.push('category');
+      if (existing.parentId !== group.parentId) changed.push('parentId');
+      if (!equalValue(existing.order, group.order)) changed.push('order');
+    }
+    await activeStorage?.storage.groups.upsert(group);
+    if (activeStorage && clock && changed.length > 0) {
+      await stampFieldClocks(activeStorage.clocks, clock, `group:${group.id}`, changed);
+    }
+    useLibraryStore.getState().upsertGroup(group);
+    await activeStorage?.flush();
+    schedulePersist();
+  });
 
 /**
  * Delete groups and adjust the surviving records according to a plan
@@ -295,55 +405,56 @@ export const persistGroup = async (group: BookGroupRecord): Promise<void> => {
  * `deletedBookIds` are removed by the caller through the normal book-delete
  * path so files and notes go with them; this function never touches files.
  */
-export const applyGroupDeletionPersisted = async (plan: GroupDeletionPlan): Promise<void> => {
-  const clock = syncClock;
-  if (activeStorage) {
-    for (const id of plan.groupIds) {
-      if (clock) await stampRecordClock(activeStorage.clocks, clock, `group:${id}:deleted`);
-      await activeStorage.storage.groups.remove(id);
+export const applyGroupDeletionPersisted = async (plan: GroupDeletionPlan): Promise<void> =>
+  enqueuePersistence(async () => {
+    const clock = syncClock;
+    if (activeStorage) {
+      for (const id of plan.groupIds) {
+        if (clock) await stampRecordClock(activeStorage.clocks, clock, `group:${id}:deleted`);
+        await activeStorage.storage.groups.remove(id);
+      }
+      const groups = useLibraryStore.getState().groups;
+      for (const promoted of plan.promoteGroups) {
+        const group = groups.find((item) => item.id === promoted.id);
+        if (!group) continue;
+        const updatedAt = Date.now();
+        await activeStorage.storage.groups.upsert({
+          ...group,
+          parentId: promoted.parentId,
+          updatedAt,
+        });
+        if (clock) {
+          await stampFieldClocks(activeStorage.clocks, clock, `group:${group.id}`, ['parentId']);
+        }
+      }
+      const books = useLibraryStore.getState().books;
+      for (const moved of plan.moveBooks) {
+        const book = books.find((item) => item.id === moved.id);
+        if (!book) continue;
+        const updatedAt = Date.now();
+        await activeStorage.storage.books.upsert({ ...book, groupId: moved.groupId, updatedAt });
+        if (clock) {
+          await stampFieldClocks(activeStorage.clocks, clock, `book:${book.id}`, ['groupId']);
+        }
+      }
+      await activeStorage.flush();
     }
-    const groups = useLibraryStore.getState().groups;
+    for (const id of plan.groupIds) useLibraryStore.getState().removeGroup(id);
     for (const promoted of plan.promoteGroups) {
-      const group = groups.find((item) => item.id === promoted.id);
-      if (!group) continue;
-      const updatedAt = Date.now();
-      await activeStorage.storage.groups.upsert({
-        ...group,
-        parentId: promoted.parentId,
-        updatedAt,
-      });
-      if (clock) {
-        await stampFieldClocks(activeStorage.clocks, clock, `group:${group.id}`, ['parentId']);
+      const group = useLibraryStore.getState().groups.find((item) => item.id === promoted.id);
+      if (group) {
+        useLibraryStore
+          .getState()
+          .upsertGroup({ ...group, parentId: promoted.parentId, updatedAt: Date.now() });
       }
     }
-    const books = useLibraryStore.getState().books;
     for (const moved of plan.moveBooks) {
-      const book = books.find((item) => item.id === moved.id);
-      if (!book) continue;
-      const updatedAt = Date.now();
-      await activeStorage.storage.books.upsert({ ...book, groupId: moved.groupId, updatedAt });
-      if (clock) {
-        await stampFieldClocks(activeStorage.clocks, clock, `book:${book.id}`, ['groupId']);
-      }
-    }
-    await activeStorage.flush();
-  }
-  for (const id of plan.groupIds) useLibraryStore.getState().removeGroup(id);
-  for (const promoted of plan.promoteGroups) {
-    const group = useLibraryStore.getState().groups.find((item) => item.id === promoted.id);
-    if (group) {
       useLibraryStore
         .getState()
-        .upsertGroup({ ...group, parentId: promoted.parentId, updatedAt: Date.now() });
+        .updateBook(moved.id, { groupId: moved.groupId, updatedAt: Date.now() });
     }
-  }
-  for (const moved of plan.moveBooks) {
-    useLibraryStore
-      .getState()
-      .updateBook(moved.id, { groupId: moved.groupId, updatedAt: Date.now() });
-  }
-  schedulePersist();
-};
+    schedulePersist();
+  });
 
 /**
  * File a book into a group (ADR-0025): membership plus the group's category
@@ -352,116 +463,156 @@ export const applyGroupDeletionPersisted = async (plan: GroupDeletionPlan): Prom
 export const addBookToGroupPersisted = async (
   book: BookRecord,
   group: BookGroupRecord,
-): Promise<void> => {
-  const clock = syncClock;
-  const stamped: string[] = ['groupId'];
-  if (book.category !== group.category) {
-    stamped.push('category');
-  }
-  const updated: BookRecord = {
-    ...book,
-    groupId: group.id,
-    category: group.category,
-    updatedAt: Date.now(),
-  };
-  if (activeStorage) {
-    await activeStorage.storage.books.upsert(updated);
-    if (clock) await stampFieldClocks(activeStorage.clocks, clock, `book:${book.id}`, stamped);
-  }
-  useLibraryStore.getState().updateBook(book.id, {
-    groupId: updated.groupId,
-    category: updated.category,
-    updatedAt: updated.updatedAt,
+): Promise<void> =>
+  enqueuePersistence(async () => {
+    const clock = syncClock;
+    const stamped: string[] = ['groupId'];
+    if (book.category !== group.category) {
+      stamped.push('category');
+    }
+    const updated: BookRecord = {
+      ...book,
+      groupId: group.id,
+      category: group.category,
+      updatedAt: Date.now(),
+    };
+    if (activeStorage) {
+      await activeStorage.storage.books.upsert(updated);
+      if (clock) await stampFieldClocks(activeStorage.clocks, clock, `book:${book.id}`, stamped);
+    }
+    useLibraryStore.getState().updateBook(book.id, {
+      groupId: updated.groupId,
+      category: updated.category,
+      updatedAt: updated.updatedAt,
+    });
+    await activeStorage?.flush();
+    schedulePersist();
   });
-  await activeStorage?.flush();
-  schedulePersist();
-};
 
 /** Remove a book from its group; the book stays in the group's category. */
-export const removeBookFromGroupPersisted = async (book: BookRecord): Promise<void> => {
-  const clock = syncClock;
-  const updated: BookRecord = { ...book, groupId: null, updatedAt: Date.now() };
-  if (activeStorage) {
-    await activeStorage.storage.books.upsert(updated);
-    if (clock) await stampFieldClocks(activeStorage.clocks, clock, `book:${book.id}`, ['groupId']);
-  }
-  useLibraryStore.getState().updateBook(book.id, { groupId: null, updatedAt: updated.updatedAt });
-  await activeStorage?.flush();
-  schedulePersist();
-};
+export const removeBookFromGroupPersisted = async (book: BookRecord): Promise<void> =>
+  enqueuePersistence(async () => {
+    const clock = syncClock;
+    const updated: BookRecord = { ...book, groupId: null, updatedAt: Date.now() };
+    if (activeStorage) {
+      await activeStorage.storage.books.upsert(updated);
+      if (clock)
+        await stampFieldClocks(activeStorage.clocks, clock, `book:${book.id}`, ['groupId']);
+    }
+    useLibraryStore.getState().updateBook(book.id, { groupId: null, updatedAt: updated.updatedAt });
+    await activeStorage?.flush();
+    schedulePersist();
+  });
 
 /**
  * Persist a detected (or manually edited) language and direction. Only those
  * two fields are stamped, so a concurrent progress write on another device is
  * not clobbered.
  */
+/**
+ * Persist a detected (or manually edited) language and direction, stamping
+ * only the fields that changed (ADR-0030 D9).
+ */
 export const persistBookLanguage = async (
   book: BookRecord,
   language: string,
   direction: Direction,
-): Promise<void> => {
-  const updated: BookRecord = { ...book, language, direction, updatedAt: Date.now() };
-  await activeStorage?.storage.books.upsert(updated);
-  if (activeStorage && syncClock) {
-    await stampFieldClocks(activeStorage.clocks, syncClock, `book:${book.id}`, [
-      'language',
-      'direction',
-    ]);
-  }
-  await activeStorage?.flush();
-  // The JSON manifest remains the reload fallback; keep it in step.
-  await persistNow();
-};
-
-export const deletePersistedBook = async (book: BookRecord): Promise<void> => {
-  if (store) {
-    await store.remove(bookPath(book.hash, book.format));
-    await store.remove(coverPath(book.hash));
-  }
-  // Tombstone the book's notes before the cascade removes their rows, so a
-  // later pull cannot resurrect them as orphans (ADR-0006 remove-wins).
-  if (activeStorage && syncClock) {
-    const notes = (await activeStorage.storage.notes.listAll()).filter(
-      (note) => note.bookId === book.id && note.deletedAt === null,
-    );
-    for (const note of notes) {
-      await activeStorage.storage.notes.upsert({ ...note, deletedAt: Date.now() });
-      await stampFieldClocks(activeStorage.clocks, syncClock, `note:${note.id}`, NOTE_SYNC_FIELDS);
-      await stampRecordClock(activeStorage.clocks, syncClock, `note:${note.id}:deleted`);
+): Promise<void> =>
+  enqueuePersistence(async () => {
+    const current = (await activeStorage?.storage.books.get(book.id)) ?? book;
+    const changed: string[] = [];
+    if (current.language !== language) changed.push('language');
+    if (current.direction !== direction) changed.push('direction');
+    if (changed.length === 0) return;
+    const updated: BookRecord = { ...book, language, direction, updatedAt: Date.now() };
+    await activeStorage?.storage.books.upsert(updated);
+    if (activeStorage && syncClock) {
+      await stampFieldClocks(activeStorage.clocks, syncClock, `book:${book.id}`, changed);
     }
-  }
-  await activeStorage?.storage.books.remove(book.id);
-  if (activeStorage && syncClock) {
-    // The row is gone; the tombstone lives in the clock table (ADR-0006).
-    await stampRecordClock(activeStorage.clocks, syncClock, `book:${book.id}:deleted`);
-  }
-  await activeStorage?.flush();
-  await persistNow();
-};
+    await activeStorage?.flush();
+    await persistNow();
+  });
 
-export const persistReadingState = async (state: ReadingState): Promise<void> => {
-  await activeStorage?.storage.reading.save(state);
-  if (activeStorage && syncClock) {
-    await stampFieldClocks(activeStorage.clocks, syncClock, `book:${state.bookId}`, [
-      'reading.locator',
-      'reading.fraction',
-      'reading.status',
-    ]);
-  }
-  schedulePersist();
-};
-
-export const persistNoteRecord = async (note: BookNoteRecord): Promise<void> => {
-  await activeStorage?.storage.notes.upsert(note);
-  if (activeStorage && syncClock) {
-    await stampFieldClocks(activeStorage.clocks, syncClock, `note:${note.id}`, NOTE_SYNC_FIELDS);
-    if (note.deletedAt !== null) {
-      await stampRecordClock(activeStorage.clocks, syncClock, `note:${note.id}:deleted`);
+export const deletePersistedBook = async (book: BookRecord): Promise<void> =>
+  enqueuePersistence(async () => {
+    if (store) {
+      await store.remove(bookPath(book.hash, book.format));
+      await store.remove(coverPath(book.hash));
     }
-  }
-  await activeStorage?.flush();
-  schedulePersist();
-};
+    // ADR-0030 D10: the book's notes get tombstone clocks before the row
+    // cascade removes them, so a later pull cannot resurrect them. Deletion
+    // stamps only the tombstone clock (D9), never note fields.
+    if (activeStorage && syncClock) {
+      const notes = (await activeStorage.storage.notes.listAll()).filter(
+        (note) => note.bookId === book.id && note.deletedAt === null,
+      );
+      for (const note of notes) {
+        await activeStorage.storage.notes.upsert({
+          ...note,
+          deletedAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+        await stampRecordClock(activeStorage.clocks, syncClock, `note:${note.id}:deleted`);
+      }
+    }
+    await activeStorage?.storage.books.remove(book.id);
+    if (activeStorage && syncClock) {
+      // The row is gone; the tombstone lives in the clock table (ADR-0006).
+      await stampRecordClock(activeStorage.clocks, syncClock, `book:${book.id}:deleted`);
+    }
+    await activeStorage?.flush();
+    await persistNow();
+  });
+
+export const persistReadingState = async (state: ReadingState): Promise<void> =>
+  enqueuePersistence(async () => {
+    const existing = (await activeStorage?.storage.reading.get(state.bookId)) ?? null;
+    const changed: string[] = [];
+    if (!existing) {
+      changed.push('reading.locator', 'reading.fraction', 'reading.status');
+    } else {
+      if (!equalValue(existing.locator, state.locator)) changed.push('reading.locator');
+      if (existing.fraction !== state.fraction) changed.push('reading.fraction');
+      if (existing.status !== state.status) changed.push('reading.status');
+    }
+    await activeStorage?.storage.reading.save(state);
+    if (activeStorage && syncClock && changed.length > 0) {
+      await stampFieldClocks(activeStorage.clocks, syncClock, `book:${state.bookId}`, changed);
+    }
+    schedulePersist();
+  });
+
+export const persistNoteRecord = async (note: BookNoteRecord): Promise<void> =>
+  enqueuePersistence(async () => {
+    const notes = (await activeStorage?.storage.notes.listAll()) ?? [];
+    const existing = notes.find((item) => item.id === note.id) ?? null;
+    await activeStorage?.storage.notes.upsert(note);
+    if (activeStorage && syncClock) {
+      if (note.deletedAt !== null) {
+        // ADR-0030 D9/D10: deleting stamps only the tombstone clock.
+        if (!existing || existing.deletedAt === null) {
+          await stampRecordClock(activeStorage.clocks, syncClock, `note:${note.id}:deleted`);
+        }
+      } else {
+        const changed: string[] = [];
+        if (!existing) {
+          changed.push(...NOTE_SYNC_FIELDS);
+        } else {
+          if (existing.bookId !== note.bookId) changed.push('bookId');
+          if (existing.type !== note.type) changed.push('type');
+          if (!equalValue(existing.locator, note.locator)) changed.push('locator');
+          if (existing.color !== note.color) changed.push('color');
+          if (existing.text !== note.text) changed.push('text');
+          if (existing.note !== note.note) changed.push('note');
+        }
+        if (changed.length > 0) {
+          await stampFieldClocks(activeStorage.clocks, syncClock, `note:${note.id}`, changed);
+        }
+      }
+    }
+    await activeStorage?.flush();
+    schedulePersist();
+  });
 
 /**
  * Rehydrate the in-memory stores from SQLite. Called after init and after a
@@ -498,4 +649,11 @@ export const schedulePersist = (): void => {
     saveTimer = null;
     void persistNow();
   }, 400);
+};
+
+/** ADR-0030 D7: remove app-managed files whose book row is gone (after a round). */
+export const sweepOrphanBookFiles = async (): Promise<void> => {
+  if (!store) return;
+  const liveHashes = new Set(useLibraryStore.getState().books.map((book) => book.hash));
+  await sweepOrphanBookFilesFromStore(store, liveHashes);
 };

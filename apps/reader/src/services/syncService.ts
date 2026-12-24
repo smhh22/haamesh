@@ -22,7 +22,7 @@ import {
 import { extractMissingBookTexts } from './bookTexts';
 import { createDataStore, isTauriRuntime } from './dataStore';
 import { providerFetch } from './httpFetch';
-import { keychainDelete, keychainGet, keychainSet } from './keychain';
+import { keychainDelete, keychainGet, keychainSet, migrateFallbackSecrets } from './keychain';
 import {
   clearBookBlobNeeded,
   getActiveStorage,
@@ -314,7 +314,6 @@ const queueSecret = (operation: () => Promise<void>): void => {
 
 /** Forget every stored secret belonging to a removed provider. */
 export const removeProviderSecrets = (providerId: string): void => {
-  if (!isTauriRuntime()) return;
   queueSecret(async () => {
     await keychainDelete(passwordKey(providerId));
     await keychainDelete(secretKey(providerId));
@@ -461,6 +460,8 @@ export const resolveProviderSecrets = (provider: SyncProviderConfig): Promise<Sy
 /** One-way migrations: legacy plaintext password → OS keychain. */
 export const initSyncSecurity = async (): Promise<void> => {
   if (!isTauriRuntime()) return;
+  // Android now has a real keystore; move any fallback secrets into it first.
+  await migrateFallbackSecrets();
   const raw = localStorage.getItem(CONFIG_KEY);
   if (!raw) return;
   try {

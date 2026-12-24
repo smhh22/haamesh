@@ -328,6 +328,7 @@
     "chooseFolder": "Choose folder…",
     "noFolder": "No folder chosen",
     "passwordSaved": "Saved in your system keychain",
+    "passwordSavedBrowser": "Saved in this browser",
     "remove": "Remove",
     "addWebdav": "Add WebDAV",
     "addLocalFolder": "Add local folder",

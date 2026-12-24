@@ -63,14 +63,14 @@ bound to loopback. The server itself does not terminate TLS.
 
 ## Configuration
 
-| Environment variable          | Default          | Meaning                                   |
-| ----------------------------- | ---------------- | ----------------------------------------- |
-| `HAMESH_DATA_DIR`             | `./data`         | SQLite database and blob directory        |
-| `HAMESH_LISTEN`               | `127.0.0.1:8787` | Listen address (set in Docker)            |
-| `HAMESH_MAX_OBJECT_BYTES`     | `536870912`      | Max single object/upload size (512 MiB)   |
-| `HAMESH_DEFAULT_QUOTA_BYTES`  | `10737418240`    | Per-account quota (10 GiB; `0` unlimited) |
-| `HAMESH_WORKERS`              | `8`              | Tokio worker threads                      |
-| `HAMESH_PAIRING_TTL_SECS`     | `600`            | Device pairing session lifetime           |
+| Environment variable         | Default          | Meaning                                   |
+| ---------------------------- | ---------------- | ----------------------------------------- |
+| `HAMESH_DATA_DIR`            | `./data`         | SQLite database and blob directory        |
+| `HAMESH_LISTEN`              | `127.0.0.1:8787` | Listen address (set in Docker)            |
+| `HAMESH_MAX_OBJECT_BYTES`    | `536870912`      | Max single object/upload size (512 MiB)   |
+| `HAMESH_DEFAULT_QUOTA_BYTES` | `10737418240`    | Per-account quota (10 GiB; `0` unlimited) |
+| `HAMESH_WORKERS`             | `8`              | Tokio worker threads                      |
+| `HAMESH_PAIRING_TTL_SECS`    | `600`            | Device pairing session lifetime           |
 
 Every command also accepts `--data-dir DIR`.
 

@@ -66,6 +66,16 @@ export interface StorageProvider {
     body: string,
     etag: string | null,
   ): Promise<'ok' | 'conflict'>;
+  /**
+   * Binary form of the conditional write, used by the E2E wrapper: encrypted
+   * bodies are bytes, while the sync index commit still needs etag guards.
+   * Same semantics as `writeTextConditional`.
+   */
+  writeBinaryConditional?(
+    path: string,
+    body: ArrayBuffer,
+    etag: string | null,
+  ): Promise<'ok' | 'conflict'>;
   writeBinary(path: string, body: ArrayBuffer): Promise<void>;
   ensureDir(paths: string[]): Promise<void>;
   deleteDir(path: string): Promise<void>;

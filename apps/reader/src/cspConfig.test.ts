@@ -38,6 +38,13 @@ describe('Tauri CSP', () => {
     expect(csp).toMatch(/(?:^|;)\s*object-src\s+'none'(?:;|$)/);
     expect(csp).toMatch(/(?:^|;)\s*base-uri\s+'none'(?:;|$)/);
     expect(csp).toMatch(/(?:^|;)\s*form-action\s+'none'(?:;|$)/);
-    expect(csp).toMatch(/(?:^|;)\s*script-src\s+'self'(?:;|$)/);
+    expect(csp).toMatch(/(?:^|;)\s*script-src\s+'self'(?:\s|;|$)/);
+  });
+
+  it('allows WebAssembly compilation for the Argon2id KDF without eval', () => {
+    // hash-wasm compiles a bundled module; 'wasm-unsafe-eval' permits only
+    // WebAssembly compilation, never JavaScript eval.
+    expect(csp).toMatch(/(?:^|;)\s*script-src\s+[^;]*'wasm-unsafe-eval'/);
+    expect(csp).not.toMatch(/script-src[^;]*'unsafe-eval'/);
   });
 });

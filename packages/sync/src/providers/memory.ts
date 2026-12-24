@@ -116,6 +116,15 @@ export const createMemoryProvider = (options: MemoryProviderOptions = {}): Stora
       if (dir && !hasDir(dir)) mkdirp(dir);
       files.set(path, { body, version: (files.get(path)?.version ?? 0) + 1 });
     },
+    async writeBinaryConditional(path, body, etag) {
+      rejectMaybe();
+      const current = etagOf(path);
+      if (current !== etag) return 'conflict';
+      const dir = path.slice(0, path.lastIndexOf('/'));
+      if (dir && !hasDir(dir)) mkdirp(dir);
+      files.set(path, { body, version: (files.get(path)?.version ?? 0) + 1 });
+      return 'ok';
+    },
     async ensureDir(paths) {
       rejectMaybe();
       for (const path of paths) mkdirp(path);

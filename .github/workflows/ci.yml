@@ -64,7 +64,6 @@ jobs:
         run: |
           ruby -e 'require "yaml"; Dir[".github/workflows/*.yml"].each { |file| YAML.load_file(file); puts "ok #{file}" }'
 
-
   server:
     needs: changes
     if: needs.changes.outputs.server == 'true'

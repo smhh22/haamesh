@@ -4,6 +4,48 @@
  */
 
 export { HybridLogicalClock } from '@hamesh/core';
+export {
+  decryptObjectBytes,
+  encryptObjectBytes,
+  HSE1_CHUNK_BYTES,
+  HSE1_HEADER_BYTES,
+} from './crypto/hse1';
+export type {
+  AesGcmWrap,
+  Argon2idKdf,
+  CreatedLibraryKey,
+  LibraryCryptoErrorCode,
+  LibraryKeyBundle,
+  RecoveryWrap,
+} from './crypto/libraryKey';
+export {
+  createLibraryKeyBundle,
+  DEFAULT_LIBRARY_KDF,
+  LIBRARY_KEY_BYTES,
+  LibraryCryptoError,
+  parseLibraryKeyBundle,
+  recoverLibraryKey,
+  rewrapLibraryKey,
+  unlockLibraryKey,
+} from './crypto/libraryKey';
+export type {
+  EphemeralPairingKey,
+  PairingCryptoErrorCode,
+  PairingLink,
+  PairingLinkErrorCode,
+} from './crypto/pairing';
+export {
+  buildPairingLink,
+  derivePairingKey,
+  generatePairingKeyPair,
+  PairingCryptoError,
+  PairingLinkError,
+  pairingSas,
+  parsePairingLink,
+  unwrapLibraryKeyFromPairing,
+  wrapLibraryKeyForPairing,
+} from './crypto/pairing';
+export { createEncryptedProvider } from './encryptedProvider';
 export type {
   BookDownloadInput,
   BookDownloadResult,
@@ -26,6 +68,31 @@ export {
 } from './engine';
 export type { Envelope } from './envelope';
 export { makeEnvelope, mergeEnvelope } from './envelope';
+export type {
+  ServerAuthResult,
+  ServerDevice,
+  ServerHealth,
+  ServerPairingClaim,
+  ServerPairingCreated,
+  ServerPairingStatus,
+} from './hameshServerApi';
+export {
+  ServerApiError,
+  serverApprovePairing,
+  serverCancelPairing,
+  serverChangePassword,
+  serverClaimPairing,
+  serverCreatePairing,
+  serverGetLibraryKey,
+  serverGetPairing,
+  serverHealth,
+  serverJoinPairing,
+  serverListDevices,
+  serverLogin,
+  serverPutLibraryKey,
+  serverRedeemInvite,
+  serverRevokeDevice,
+} from './hameshServerApi';
 export type { DeviceDoc, IndexDoc, RecordDoc } from './indexDoc';
 export {
   decodeIndexDoc,
@@ -51,6 +118,8 @@ export {
   dropboxAuthorizeUrl,
   exchangeDropboxCode,
 } from './providers/dropbox';
+export type { HameshServerConfig } from './providers/hameshServer';
+export { createHameshServerProvider } from './providers/hameshServer';
 export type { FolderFs } from './providers/localFolder';
 export { createLocalFolderProvider } from './providers/localFolder';
 export { createMemoryProvider } from './providers/memory';
@@ -58,3 +127,5 @@ export type { S3Config } from './providers/s3';
 export { createS3Provider } from './providers/s3';
 export type { FetchLike, WebDavConfig } from './providers/webdav';
 export { createWebDavProvider } from './providers/webdav';
+export type { ServerUrlErrorCode } from './serverUrl';
+export { isLoopbackHost, normalizeServerUrl, ServerUrlError } from './serverUrl';

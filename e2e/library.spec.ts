@@ -2645,3 +2645,89 @@ test.describe('phone touch targets', () => {
     expect(small).toEqual([]);
   });
 });
+
+test('sets up an encrypted Hāmesh server provider against a mocked server', async ({ page }) => {
+  const calls: string[] = [];
+  await page.route('https://sync.example.com/v1/**', (route) => {
+    const request = route.request();
+    const url = request.url();
+    calls.push(`${request.method()} ${url}`);
+    if (url.endsWith('/v1/auth/login')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ token: 'test-token', deviceId: 'dev-1', username: 'alice' }),
+      });
+    }
+    if (url.endsWith('/v1/library/key') && request.method() === 'GET') {
+      return route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'not_found', message: 'not found' } }),
+      });
+    }
+    if (url.endsWith('/v1/library/key') && request.method() === 'PUT') {
+      const body = request.postDataJSON() as { baseVersion: number; bundle: { v: number } };
+      expect(body.baseVersion).toBe(0);
+      expect(body.bundle.v).toBe(1);
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ version: 1 }),
+      });
+    }
+    if (url.endsWith('/v1/pairing/sessions') && request.method() === 'POST') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: 'session-12345678',
+          code: 'c'.repeat(43),
+          expiresAt: Date.now() + 600_000,
+        }),
+      });
+    }
+    if (url.includes('/v1/pairing/sessions/') && request.method() === 'GET') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ state: 'waiting', expiresAt: Date.now() + 600_000 }),
+      });
+    }
+    return route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: { code: 'not_found', message: 'not found' } }),
+    });
+  });
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Settings' });
+  await dialog.getByRole('button', { name: 'Sync', exact: true }).click();
+  await dialog.getByLabel('Add storage').selectOption('hamesh-server');
+
+  await dialog.getByLabel('Server URL').fill('https://sync.example.com');
+  await dialog.getByLabel('Device name').fill('Test browser');
+  await dialog.getByLabel('Username').fill('alice');
+  await dialog.getByLabel('Password').fill('alice-password');
+  await dialog.getByRole('button', { name: 'Sign in' }).click();
+
+  await expect(dialog.getByText('Create library passphrase')).toBeVisible({ timeout: 10_000 });
+  await dialog.getByLabel('Library passphrase', { exact: true }).fill('correct horse battery');
+  await dialog.getByLabel('Confirm passphrase').fill('correct horse battery');
+  await dialog.getByRole('button', { name: 'Create encrypted library' }).click();
+
+  await expect(dialog.getByText('Save your recovery key')).toBeVisible({ timeout: 10_000 });
+  await expect(dialog.locator('.server-code')).toContainText('HRK1-');
+  await dialog.getByLabel('I saved my recovery key').check();
+  await dialog.getByRole('button', { name: 'Continue' }).click();
+
+  await expect(dialog.getByText('Encrypted sync is ready')).toBeVisible();
+  await expect(dialog.getByText('Test browser')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Pair a device' }).click();
+  await expect(dialog.locator('.server-code', { hasText: 'hamesh://pair?' })).toBeVisible({
+    timeout: 10_000,
+  });
+  expect(calls.some((call) => call === 'POST https://sync.example.com/v1/auth/login')).toBe(true);
+});

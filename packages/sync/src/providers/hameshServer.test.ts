@@ -8,6 +8,7 @@ import {
   serverClaimPairing,
   serverGetLibraryKey,
   serverLogin,
+  serverMe,
   serverPutLibraryKey,
 } from '../hameshServerApi';
 import { ProviderError } from '../provider';
@@ -407,6 +408,9 @@ describe('hamesh server API client', () => {
         `${init?.method ?? 'GET'} ${input} ${new Headers(init?.headers).get('authorization')}`,
       );
       if (input.includes('/v1/library/key')) return errorResponse(404, 'not_found');
+      if (input.endsWith('/v1/me')) {
+        return jsonResponse(200, { username: 'alice', deviceId: 'dev-1', deviceName: 'Phone' });
+      }
       if (input.includes('/claim')) {
         return jsonResponse(200, {
           token: 'new-token',
@@ -441,5 +445,10 @@ describe('hamesh server API client', () => {
     await expect(
       serverGetLibraryKey('http://sync.example.com', 'tok', fetchImpl),
     ).rejects.toMatchObject({ code: 'INSECURE_URL' });
+    expect(await serverMe('https://sync.example.com', 'tok', fetchImpl)).toEqual({
+      username: 'alice',
+      deviceId: 'dev-1',
+      deviceName: 'Phone',
+    });
   });
 });

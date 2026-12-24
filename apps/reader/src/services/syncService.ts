@@ -10,6 +10,8 @@ import type { BookRecord } from '@hamesh/storage';
 import type { StorageProvider, SyncReport } from '@hamesh/sync';
 import {
   createDropboxProvider,
+  createEncryptedProvider,
+  createHameshServerProvider,
   createLocalFolderProvider,
   createS3Provider,
   createSyncEngine,
@@ -33,7 +35,7 @@ import { connectSftp, createSftpFs, isSftpAvailable } from './sftpFs';
 import { finishStartupRun, markStartup } from './startupTrace';
 import { createSqlSyncStore, getOrCreateDeviceId } from './syncStore';
 
-export type ProviderKind = 'webdav' | 'local-folder' | 's3' | 'dropbox' | 'sftp';
+export type ProviderKind = 'webdav' | 'local-folder' | 's3' | 'dropbox' | 'sftp' | 'hamesh-server';
 
 export interface SyncProviderConfig {
   id: string;
@@ -73,6 +75,15 @@ export interface SyncProviderConfig {
   hasRefreshToken: boolean;
   /** Optional HTTP/SOCKS5 proxy for remote providers (empty = direct). */
   proxy: string;
+  /** Hāmesh server (ADR-0031): device identity and encrypted library key. */
+  deviceName: string;
+  serverDeviceId: string;
+  hasToken: boolean;
+  /** Runtime only; persisted to the OS keychain (web: localStorage caveat). */
+  token: string;
+  hasLibraryKey: boolean;
+  /** Runtime only; base64url of the 32-byte library key, never localStorage. */
+  libraryKey: string;
 }
 
 export interface SyncConfig {
@@ -99,6 +110,8 @@ const providerLabel = (kind: ProviderKind): string => {
       return 'Dropbox';
     case 'sftp':
       return 'SFTP';
+    case 'hamesh-server':
+      return 'Hāmesh server';
     default:
       return 'Local folder';
   }
@@ -135,6 +148,12 @@ export const newProvider = (
   refreshToken: '',
   hasRefreshToken: false,
   proxy: '',
+  deviceName: '',
+  serverDeviceId: '',
+  hasToken: false,
+  token: '',
+  hasLibraryKey: false,
+  libraryKey: '',
   ...overrides,
 });
 
@@ -172,6 +191,42 @@ const sftpKeyDataKey = (providerId: string): string => `sync.sftp.key.${provider
 const secretKey = (providerId: string): string => `sync.s3.secret.${providerId}`;
 const appSecretKey = (providerId: string): string => `sync.dropbox.appSecret.${providerId}`;
 const refreshTokenKey = (providerId: string): string => `sync.dropbox.refreshToken.${providerId}`;
+const serverTokenKey = (providerId: string): string => `sync.server.token.${providerId}`;
+const serverLibraryKeyKey = (providerId: string): string => `sync.server.libraryKey.${providerId}`;
+
+/** Base64url encoding of the 32-byte library key for keychain storage. */
+export const encodeLibraryKey = (bytes: Uint8Array): string => {
+  let binary = '';
+  for (let index = 0; index < bytes.byteLength; index += 1) {
+    binary += String.fromCharCode(bytes[index] ?? 0);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+};
+
+/** Decode a stored library key; rejects anything that is not 32 bytes. */
+export const decodeLibraryKey = (text: string): Uint8Array => {
+  if (!/^[A-Za-z0-9_-]+$/.test(text)) throw new Error('Invalid library key');
+  const padded =
+    text.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (text.length % 4)) % 4);
+  let binary: string;
+  try {
+    binary = atob(padded);
+  } catch {
+    throw new Error('Invalid library key');
+  }
+  if (binary.length !== 32) throw new Error('Invalid library key');
+  const out = new Uint8Array(32);
+  for (let index = 0; index < 32; index += 1) out[index] = binary.charCodeAt(index);
+  return out;
+};
+
+/**
+ * Android has no secure OS keychain yet, so the server provider (which stores
+ * a bearer token and the library key) is not offered there until the Android
+ * keystore work lands.
+ */
+export const isAndroidPlatform = (): boolean =>
+  typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
 
 /** Legacy single-provider shape (pre-mirroring) — migrated on load. */
 interface LegacyConfig {
@@ -215,6 +270,12 @@ const migrateLegacy = (legacy: LegacyConfig): SyncConfig => {
         refreshToken: '',
         hasRefreshToken: false,
         proxy: '',
+        deviceName: '',
+        serverDeviceId: '',
+        hasToken: false,
+        token: '',
+        hasLibraryKey: false,
+        libraryKey: '',
       },
     ],
   };
@@ -259,6 +320,8 @@ export const removeProviderSecrets = (providerId: string): void => {
     await keychainDelete(appSecretKey(providerId));
     await keychainDelete(refreshTokenKey(providerId));
     await keychainDelete(sftpKeyDataKey(providerId));
+    await keychainDelete(serverTokenKey(providerId));
+    await keychainDelete(serverLibraryKeyKey(providerId));
   });
 };
 
@@ -286,6 +349,27 @@ export const saveSyncConfig = (config: SyncConfig): void => {
           hasAppSecret: provider.hasAppSecret || Boolean(provider.appSecret),
           refreshToken: '',
           hasRefreshToken: provider.hasRefreshToken || Boolean(provider.refreshToken),
+        };
+      }
+      if (provider.kind === 'hamesh-server') {
+        if (provider.token) {
+          queueSecret(() => keychainSet(serverTokenKey(provider.id), provider.token));
+        } else if (!provider.hasToken) {
+          queueSecret(() => keychainDelete(serverTokenKey(provider.id)));
+        }
+        if (provider.libraryKey) {
+          queueSecret(() => keychainSet(serverLibraryKeyKey(provider.id), provider.libraryKey));
+        } else if (!provider.hasLibraryKey) {
+          queueSecret(() => keychainDelete(serverLibraryKeyKey(provider.id)));
+        }
+        return {
+          ...provider,
+          token: '',
+          hasToken: provider.hasToken || Boolean(provider.token),
+          libraryKey: '',
+          hasLibraryKey: provider.hasLibraryKey || Boolean(provider.libraryKey),
+          password: '',
+          hasPassword: false,
         };
       }
       if (provider.kind === 's3') {
@@ -327,6 +411,18 @@ export const saveSyncConfig = (config: SyncConfig): void => {
 };
 
 const resolveSecrets = async (provider: SyncProviderConfig): Promise<SyncProviderConfig> => {
+  if (provider.kind === 'hamesh-server') {
+    if (
+      (provider.token || !provider.hasToken) &&
+      (provider.libraryKey || !provider.hasLibraryKey)
+    ) {
+      return provider;
+    }
+    const token = provider.token || ((await keychainGet(serverTokenKey(provider.id))) ?? '');
+    const libraryKey =
+      provider.libraryKey || ((await keychainGet(serverLibraryKeyKey(provider.id))) ?? '');
+    return { ...provider, token, libraryKey };
+  }
   if (provider.kind === 'dropbox') {
     if (
       (provider.appSecret || !provider.hasAppSecret) &&
@@ -356,6 +452,10 @@ const resolveSecrets = async (provider: SyncProviderConfig): Promise<SyncProvide
   const password = (await keychainGet(passwordKey(provider.id))) ?? '';
   return { ...provider, password };
 };
+
+/** Resolve keychain-backed secrets (used by sync rounds, tests, and the server UI). */
+export const resolveProviderSecrets = (provider: SyncProviderConfig): Promise<SyncProviderConfig> =>
+  resolveSecrets(provider);
 
 /** One-way migrations: legacy plaintext password → OS keychain. */
 export const initSyncSecurity = async (): Promise<void> => {
@@ -424,6 +524,12 @@ export const isProviderConfigured = (provider: SyncProviderConfig): boolean => {
             provider.sftpKeyPath ||
             provider.sftpKeyData ||
             provider.hasSftpKeyData),
+      );
+    case 'hamesh-server':
+      return Boolean(
+        provider.baseUrl &&
+          (provider.hasToken || provider.token) &&
+          (provider.hasLibraryKey || provider.libraryKey),
       );
     default:
       return false;
@@ -522,6 +628,14 @@ export const providerFromConfig = async (
             providerFetch(provider.proxy),
           )
         : null;
+    case 'hamesh-server': {
+      if (!provider.baseUrl || !provider.token || !provider.libraryKey) return null;
+      const transport = createHameshServerProvider(
+        { baseUrl: provider.baseUrl, token: provider.token, id: provider.id },
+        providerFetch(provider.proxy),
+      );
+      return createEncryptedProvider(transport, decodeLibraryKey(provider.libraryKey));
+    }
     default:
       return null;
   }
@@ -544,6 +658,12 @@ const providersFromConfig = async (config: SyncConfig): Promise<ProviderBuild> =
     try {
       const provider = await providerFromConfig(await resolveSecrets(entry));
       if (provider) providers.push(provider);
+      else if (entry.kind === 'hamesh-server') {
+        failures.push({
+          providerId: entry.id,
+          error: 'Hāmesh server credentials are unavailable; unlock the library again',
+        });
+      }
     } catch (error) {
       failures.push({
         providerId: entry.label || entry.kind,

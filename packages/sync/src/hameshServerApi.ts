@@ -33,6 +33,12 @@ export interface ServerAuthResult {
   username: string;
 }
 
+export interface ServerMe {
+  username: string;
+  deviceId: string;
+  deviceName: string;
+}
+
 export interface ServerDevice {
   id: string;
   name: string;
@@ -264,6 +270,20 @@ export const serverPutLibraryKey = async (
   const record = await readJsonObject(response);
   const version = requireNumber(record, 'version', response);
   return { version };
+};
+
+export const serverMe = async (
+  baseUrl: string,
+  token: string,
+  fetchImpl: FetchLike,
+): Promise<ServerMe> => {
+  const response = await ensureOk(await send(baseUrl, fetchImpl, 'GET', '/v1/me', { token }));
+  const record = await readJsonObject(response);
+  return {
+    username: requireString(record, 'username', response),
+    deviceId: requireString(record, 'deviceId', response),
+    deviceName: requireString(record, 'deviceName', response),
+  };
 };
 
 export const serverChangePassword = async (

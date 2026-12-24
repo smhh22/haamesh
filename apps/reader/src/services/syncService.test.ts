@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { isProviderConfigured, newProvider, SYNCTHING_PRESET, WEBDAV_PRESETS } from './syncService';
+import {
+  decodeLibraryKey,
+  encodeLibraryKey,
+  isProviderConfigured,
+  newProvider,
+  SYNCTHING_PRESET,
+  WEBDAV_PRESETS,
+} from './syncService';
 
 describe('isProviderConfigured', () => {
   it('requires the minimum details for each provider kind', () => {
@@ -73,6 +80,53 @@ describe('isProviderConfigured', () => {
         secretAccessKey: 'secret',
       }),
     ).toBe(true);
+
+    const server = newProvider('hamesh-server');
+    expect(server.deviceName).toBe('');
+    expect(server.hasToken).toBe(false);
+    expect(server.hasLibraryKey).toBe(false);
+    expect(isProviderConfigured(server)).toBe(false);
+    expect(isProviderConfigured({ ...server, baseUrl: 'https://sync.example.com' })).toBe(false);
+    expect(
+      isProviderConfigured({
+        ...server,
+        baseUrl: 'https://sync.example.com',
+        hasToken: true,
+      }),
+    ).toBe(false);
+    expect(
+      isProviderConfigured({
+        ...server,
+        baseUrl: 'https://sync.example.com',
+        hasToken: true,
+        hasLibraryKey: true,
+      }),
+    ).toBe(true);
+    expect(
+      isProviderConfigured({
+        ...server,
+        baseUrl: 'https://sync.example.com',
+        token: 'runtime-token',
+        libraryKey: 'runtime-key',
+      }),
+    ).toBe(true);
+  });
+});
+
+describe('library key encoding for keychain storage', () => {
+  it('round-trips a 32-byte key as base64url', () => {
+    const key = new Uint8Array(32);
+    for (let index = 0; index < key.length; index += 1) key[index] = (index * 7 + 3) & 0xff;
+    const encoded = encodeLibraryKey(key);
+    expect(encoded).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(Array.from(decodeLibraryKey(encoded))).toEqual(Array.from(key));
+  });
+
+  it('rejects malformed or wrong-length keys', () => {
+    expect(() => decodeLibraryKey('')).toThrow();
+    expect(() => decodeLibraryKey('not base64!')).toThrow();
+    expect(() => decodeLibraryKey(encodeLibraryKey(new Uint8Array(16)))).toThrow();
+    expect(() => decodeLibraryKey(encodeLibraryKey(new Uint8Array(33)))).toThrow();
   });
 });
 

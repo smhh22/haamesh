@@ -10,11 +10,13 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       RELEASE_TAG: ${{ github.event.inputs.version || github.ref_name }}
     outputs:
@@ -66,6 +68,8 @@ jobs:
           - platform: windows-latest
             args: ""
     runs-on: ${{ matrix.platform }}
+    permissions:
+      contents: write
     env:
       RELEASE_TAG: ${{ github.event.inputs.version || github.ref_name }}
     steps:
@@ -122,6 +126,8 @@ jobs:
   android:
     needs: prepare
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     timeout-minutes: 90
     env:
       RELEASE_TAG: ${{ github.event.inputs.version || github.ref_name }}
@@ -205,6 +211,8 @@ jobs:
   publish:
     needs: [build, android]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       RELEASE_TAG: ${{ github.event.inputs.version || github.ref_name }}
     steps:
@@ -236,7 +244,14 @@ jobs:
     env:
       RELEASE_TAG: ${{ github.event.inputs.version || github.ref_name }}
     steps:
-      - name: Check the published manifest and installers
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+      - name: Check the published manifest and verify update signatures
         run: |
           set -euo pipefail
           base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
@@ -259,6 +274,30 @@ jobs:
           curl -fsIL "${base}/Hamesh_${version}_amd64.deb" -o /dev/null
           curl -fsIL "${base}/Hamesh_${version}_x64-setup.exe" -o /dev/null
           curl -fsIL "${base}/Hamesh_${version}_universal.apk" -o /dev/null
+          # Verify every updater artifact against the embedded minisign key.
+          python3 - <<'PY' > platforms.tsv
+          import json
+          data = json.load(open("latest.json"))
+          seen = {}
+          for platform, entry in sorted(data.get("platforms", {}).items()):
+              seen.setdefault((entry["url"], entry["signature"]), []).append(platform)
+          for (url, signature), platforms in seen.items():
+              print(url, ",".join(platforms), signature, sep="\t")
+          PY
+          python3 - <<'PY'
+          import base64
+          import json
+          config = json.load(open("apps/reader/src-tauri/tauri.conf.json"))
+          open("pubkey.pub", "wb").write(
+              base64.b64decode(config["plugins"]["updater"]["pubkey"])
+          )
+          PY
+          while IFS=$'\t' read -r url platforms signature; do
+            curl -fsSL "$url" -o artifact.bin
+            printf '%s' "$signature" | base64 -d > artifact.sig
+            minisign -V -p pubkey.pub -m artifact.bin -x artifact.sig > /dev/null
+            echo "verified updater signature for ${platforms}"
+          done < platforms.tsv
 
       # Release runs are dispatched by the Version workflow's token, so the
       # `workflow_run` trigger in screenshots.yml never fires for them. Ask for

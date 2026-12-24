@@ -63,7 +63,15 @@ const fetchLatest = async (): Promise<{ version?: string; notes?: string } | nul
     });
     if (response.status < 200 || response.status >= 300) return null;
     const text = new TextDecoder().decode(Uint8Array.from(response.body));
-    return JSON.parse(text) as { version?: string; notes?: string };
+    const parsed = JSON.parse(text) as { version?: unknown; notes?: unknown };
+    // The manifest is untrusted network input: only accept a well-formed
+    // semver version and optional string notes.
+    if (typeof parsed.version !== 'string') return null;
+    if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(parsed.version)) return null;
+    return {
+      version: parsed.version,
+      notes: typeof parsed.notes === 'string' ? parsed.notes : undefined,
+    };
   } catch {
     return null;
   }

@@ -48,6 +48,19 @@ describe('updater proxy', () => {
     expect(invoke).toHaveBeenCalledWith('http_request', expect.objectContaining({ proxy: PROXY }));
   });
 
+  it('rejects a malformed version in latest.json', async () => {
+    localStorage.setItem('hamesh.network.proxy', PROXY);
+    const body = Array.from(
+      new TextEncoder().encode(JSON.stringify({ version: 'not-a-version', notes: null })),
+    );
+    invoke.mockImplementation(async (command: string) => {
+      if (command === 'install_kind') return 'deb';
+      if (command === 'http_request') return { status: 200, body };
+      return null;
+    });
+    await expect(checkForUpdate()).resolves.toEqual({ status: 'error' });
+  });
+
   it('hands the proxy to the deb installer', async () => {
     localStorage.setItem('hamesh.network.proxy', PROXY);
     invoke.mockImplementation(async (command: string) => {

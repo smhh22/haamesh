@@ -604,9 +604,11 @@ fn verify_update_signature(
     public_key
         .verify(data, &signature, true)
         .map_err(|error| format!("update signature does not match: {error}"))?;
+    let version_token = format!("version:{version}");
     if !signature
         .trusted_comment()
-        .contains(&format!("version:{version}"))
+        .split_whitespace()
+        .any(|token| token == version_token)
     {
         return Err("update signature is for a different version".into());
     }
@@ -629,9 +631,17 @@ async fn install_deb_update(
     {
         return Err("invalid version".into());
     }
-    let expected = format!("/v{version}/Hamesh_{version}_amd64.deb");
-    if !url.starts_with(PREFIX) || !url.ends_with(&expected) {
+    // Exact URL (no query, fragment, or path tricks) for the requested tag.
+    let expected_url = format!("{PREFIX}v{version}/Hamesh_{version}_amd64.deb");
+    if url != expected_url {
         return Err("unexpected update URL".into());
+    }
+    // A manifest cannot pair a newer version number with an older signed
+    // artifact: reject anything not newer than the running build.
+    let requested = semver::Version::parse(&version).map_err(|_| "invalid version".to_string())?;
+    let installed = app.package_info().version.clone();
+    if requested <= installed {
+        return Err("update is not newer than the installed version".into());
     }
     // A private, unpredictable temp dir: a predictable path under /tmp can be
     // pre-created by another local user (symlink/TOCTOU).
@@ -672,7 +682,19 @@ async fn install_deb_update(
     if !response.status().is_success() {
         return Err(format!("download failed: HTTP {}", response.status()));
     }
-    let bytes = response.bytes().await.map_err(|error| error.to_string())?;
+    // Stream with a hard cap instead of buffering an unbounded body.
+    const MAX_DEB_BYTES: usize = 512 * 1024 * 1024;
+    let mut response = response;
+    if response.content_length().unwrap_or(0) > MAX_DEB_BYTES as u64 {
+        return Err("update file is too large".into());
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        if bytes.len() + chunk.len() > MAX_DEB_BYTES {
+            return Err("update file is too large".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
 
     // The deb path bypasses the Tauri updater, so it must verify the published
     // signature itself; apt installs whatever file it is given.
@@ -686,7 +708,7 @@ async fn install_deb_update(
         .ok_or_else(|| "updater signing key is not configured".to_string())?
         .to_string();
     let signature_url = format!("{url}.sig");
-    let signature_response = client
+    let mut signature_response = client
         .get(&signature_url)
         .send()
         .await
@@ -697,10 +719,23 @@ async fn install_deb_update(
             signature_response.status()
         ));
     }
-    let signature_text = signature_response
-        .text()
+    const MAX_SIGNATURE_BYTES: usize = 16 * 1024;
+    if signature_response.content_length().unwrap_or(0) > MAX_SIGNATURE_BYTES as u64 {
+        return Err("update signature is too large".into());
+    }
+    let mut signature_bytes: Vec<u8> = Vec::new();
+    while let Some(chunk) = signature_response
+        .chunk()
         .await
-        .map_err(|error| format!("signature download failed: {error}"))?;
+        .map_err(|error| format!("signature download failed: {error}"))?
+    {
+        if signature_bytes.len() + chunk.len() > MAX_SIGNATURE_BYTES {
+            return Err("update signature is too large".into());
+        }
+        signature_bytes.extend_from_slice(&chunk);
+    }
+    let signature_text = String::from_utf8(signature_bytes)
+        .map_err(|_| "update signature is not UTF-8".to_string())?;
     verify_update_signature(&bytes, &signature_text, &pubkey, &version)?;
 
     fs::write(&file, &bytes).map_err(|error| error.to_string())?;

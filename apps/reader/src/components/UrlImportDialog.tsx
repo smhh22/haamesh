@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDialogFocus } from '../hooks/useDialogFocus';
-import type { UrlSyncMode } from '../services/importBook';
+import type { UrlSyncMode } from '../services/urlImport';
 
 interface UrlImportDialogProps {
   open: boolean;

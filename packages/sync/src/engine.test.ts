@@ -204,6 +204,59 @@ describe('url-sourced books', () => {
     expect(await storeC.bookFile(sha1)).toBeNull();
   });
 
+  it('never fetches a synced source link that breaks the URL policy', async () => {
+    const provider = createMemoryProvider();
+    const bytes = new Uint8Array([3, 3, 3]);
+    const sha = await sha256Hex(bytes);
+    const fetches: string[] = [];
+    const fetchSpy = async (url: string): Promise<ArrayBuffer> => {
+      fetches.push(url);
+      return bytes.buffer.slice(0) as ArrayBuffer;
+    };
+    const linked = (id: string, sourceUrl: string) => ({
+      ...bookRecord(id, `Link ${id}`, 1000),
+      fields: {
+        ...bookRecord(id, `Link ${id}`, 1000).fields,
+        sha256: sha,
+        identifiers: { sourceUrl, syncVia: 'url' },
+      },
+    });
+
+    // A hostile or corrupted index cannot make the app request a URL with
+    // credentials or a non-http scheme, in a round or on explicit download.
+    const store = createMemoryStore('device-a', () => 1000);
+    await store.localEdit(linked('1', 'https://user:pass@books.example/a.epub'));
+    await store.localEdit(linked('2', 'ftp://books.example/a.epub'));
+    await store.localEdit(linked('3', 'javascript:alert(1)'));
+    const round = await createSyncEngine({
+      deviceId: 'device-a',
+      clock: store.clock,
+      store,
+      providers: [provider],
+      fetchUrl: fetchSpy,
+      blobs: 'all',
+    }).sync();
+    expect(fetches).toEqual([]);
+    expect(round.ok).toBe(true);
+    expect(await store.bookFile(sha)).toBeNull();
+
+    for (const sourceUrl of [
+      'https://user:pass@books.example/a.epub',
+      'ftp://books.example/a.epub',
+    ]) {
+      const result = await downloadBookBlobs({
+        provider,
+        store,
+        sha256: sha,
+        ext: 'epub',
+        sourceUrl,
+        fetchUrl: fetchSpy,
+      });
+      expect(result).toMatchObject({ ok: false, code: 'INTEGRITY' });
+    }
+    expect(fetches).toEqual([]);
+  });
+
   it('uploads a url-mode blob once a device asks for rescue', async () => {
     const provider = createMemoryProvider();
     const bytes = new Uint8Array([5, 5, 5]);

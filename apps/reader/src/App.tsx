@@ -78,12 +78,7 @@ import {
   type FolderImportPlan,
   planFolderImport,
 } from './services/folderImport';
-import {
-  importBookFile,
-  importBookFromUrl,
-  UrlImportError,
-  type UrlSyncMode,
-} from './services/importBook';
+import { importBookFile } from './services/importBook';
 import {
   addBookToGroupPersisted,
   applyGroupDeletionPersisted,
@@ -113,6 +108,7 @@ import {
   runSync,
   waitForFreshSyncForOpen,
 } from './services/syncService';
+import { importBookFromUrl, UrlImportError, type UrlSyncMode } from './services/urlImport';
 import { useLibraryStore } from './stores/libraryStore';
 import { useReadingStore } from './stores/readingStore';
 import { type UiLocale as Locale, useUiStore } from './stores/uiStore';
@@ -179,6 +175,7 @@ export const App = () => {
     | 'OPEN_FAILED'
     | 'URL_INVALID'
     | 'URL_FAILED'
+    | 'URL_TOO_LARGE'
     | 'DOWNLOAD_FAILED'
     | 'LINK_TOO_LARGE'
     | 'ALREADY_IN_LIBRARY'
@@ -1155,6 +1152,9 @@ export const App = () => {
     try {
       const result = await materializePendingBook(book, {
         signal: controller.signal,
+        // The same token Cancel/Stop aborts by (C2): a download registered
+        // under any other token could not be stopped.
+        token,
         onProgress: (fraction) => setLinkProgress({ bookId: book.id, fraction }),
       });
       setFileHashes((current) => new Set(current).add(result.book.hash));
@@ -1207,13 +1207,15 @@ export const App = () => {
       for (const book of pending) {
         if (queueCancelRef.current) break;
         const controller = new AbortController();
+        const token = crypto.randomUUID();
         linkAbortRef.current = controller;
-        linkTokenRef.current = crypto.randomUUID();
+        linkTokenRef.current = token;
         setLinkProgress({ bookId: book.id, fraction: null });
         setLinkQueue({ total: pending.length, done, failed, name: book.title, fraction: null });
         try {
           const result = await materializePendingBook(book, {
             signal: controller.signal,
+            token,
             onProgress: (fraction) => {
               setLinkProgress({ bookId: book.id, fraction });
               setLinkQueue((current) =>

@@ -18,10 +18,11 @@ import {
   createWebDavProvider,
   downloadBookBlobs,
   exchangeDropboxCode,
+  MAX_BLOB_BYTES,
 } from '@hamesh/sync';
 import { extractMissingBookTexts } from './bookTexts';
 import { createDataStore, isTauriRuntime } from './dataStore';
-import { providerFetch } from './httpFetch';
+import { fetchSourceBytes, providerFetch } from './httpFetch';
 import { keychainDelete, keychainGet, keychainSet, migrateFallbackSecrets } from './keychain';
 import {
   clearBookBlobNeeded,
@@ -881,12 +882,8 @@ const runSyncRound = async (config: SyncConfig, options: SyncRoundOptions): Prom
   const deviceId = await getOrCreateDeviceId(dataStore);
   const store = createSqlSyncStore(storage, dataStore);
   // URL-sourced books (ADR-0019) download through this port; the engine
-  // allowlists http(s) and verifies every download against the record's hash.
-  const fetchUrl = async (url: string): Promise<ArrayBuffer> => {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return response.arrayBuffer();
-  };
+  // verifies every download against the record's hash.
+  const fetchUrl = sourceUrlFetch;
   const engine = createSyncEngine({
     deviceId,
     clock,
@@ -950,6 +947,16 @@ export interface BookDownloadOutcome {
  * (the blob is content-addressed, so any replica works), falling back to the
  * book's source link for URL-synced books. File presence stays device-local.
  */
+/**
+ * Source-link downloads (ADR-0019/0026): the URL policy runs first, then the
+ * proxy-aware bridge on desktop or a capped stream on the web, under the
+ * engine's blob ceiling.
+ */
+const sourceUrlFetch = async (url: string): Promise<ArrayBuffer> => {
+  const bytes = await fetchSourceBytes(url, MAX_BLOB_BYTES);
+  return bytes.buffer as ArrayBuffer;
+};
+
 export const downloadBook = async (book: BookRecord): Promise<BookDownloadOutcome> => {
   // ADR-0030 D6: audio downloads like any blob; video stays device-local.
   if (book.format === 'video') {
@@ -962,11 +969,7 @@ export const downloadBook = async (book: BookRecord): Promise<BookDownloadOutcom
     return { ok: false, code: 'CONFIGURATION' };
   }
   const store = createSqlSyncStore(storage, dataStore);
-  const fetchUrl = async (url: string): Promise<ArrayBuffer> => {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return response.arrayBuffer();
-  };
+  const fetchUrl = sourceUrlFetch;
   const sourceUrl = book.identifiers.sourceUrl ?? null;
   let lastCode: BookDownloadOutcome['code'] = 'NOT_FOUND';
   for (const provider of providers) {

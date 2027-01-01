@@ -762,9 +762,52 @@ struct HttpResult {
     body: Vec<u8>,
 }
 
+/// The bridge's hard ceiling for any response it buffers into memory.
+const MAX_BRIDGE_RESPONSE_BYTES: u64 = 1024 * 1024 * 1024;
+/// No redirect chain is legitimately longer than this.
+const MAX_REDIRECTS: usize = 5;
+
+/// Validate one URL the bridge is about to request. `previous` is the URL of
+/// the hop that led here (None for the caller's own URL). Hops must keep the
+/// scheme class, never downgrade https to http, and never carry credentials.
+fn check_bridge_url(
+    url: &reqwest::Url,
+    previous: Option<&reqwest::Url>,
+) -> Result<(), &'static str> {
+    match url.scheme() {
+        "http" | "https" => {}
+        _ => return Err("only http(s) URLs are supported"),
+    }
+    if !url.username().is_empty() || url.password().is_some_and(|secret| !secret.is_empty()) {
+        return Err("credentials in URLs are not allowed");
+    }
+    if let Some(from) = previous {
+        if from.scheme() == "https" && url.scheme() == "http" {
+            return Err("redirect from https to http is not allowed");
+        }
+    }
+    Ok(())
+}
+
+/// Redirect policy shared by every bridge request (ADR-0026 URL rules): at
+/// most five hops, and each hop is checked like the original URL. reqwest's
+/// own `limited()` follows a downgrade or a credentialed hop otherwise.
+fn bridge_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        if let Err(reason) = check_bridge_url(attempt.url(), attempt.previous().last()) {
+            return attempt.error(reason);
+        }
+        attempt.follow()
+    })
+}
+
 /// Perform an HTTP(S) request for the sync providers, optionally through an
 /// HTTP or SOCKS5 proxy (sanctioned networks). Restricted to http/https so the
-/// bridge cannot be used for other schemes.
+/// bridge cannot be used for other schemes. `max_bytes` lets a caller lower
+/// the response ceiling; it is enforced while the body streams.
 #[tauri::command]
 async fn http_request(
     method: String,
@@ -772,19 +815,21 @@ async fn http_request(
     headers: std::collections::HashMap<String, String>,
     body: Option<Vec<u8>>,
     proxy: Option<String>,
+    max_bytes: Option<u64>,
 ) -> Result<HttpResult, String> {
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err("only http(s) URLs are supported".into());
     }
-    // Bounded total time, bounded redirects, and a hard response cap: this
-    // bridge handles book-sized payloads, so 1 GiB is generous while keeping
-    // a hostile or broken endpoint from hanging or exhausting memory.
-    const MAX_RESPONSE_BYTES: u64 = 1024 * 1024 * 1024;
+    let cap = max_bytes
+        .filter(|limit| *limit > 0)
+        .unwrap_or(MAX_BRIDGE_RESPONSE_BYTES)
+        .min(MAX_BRIDGE_RESPONSE_BYTES);
     let mut builder = reqwest::Client::builder()
         // Book transfers can be large and links slow; 10 minutes bounds a
         // hung request without cutting off a legitimate upload/download.
         .timeout(std::time::Duration::from_secs(600))
-        .redirect(reqwest::redirect::Policy::limited(5));
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .redirect(bridge_redirect_policy());
     if let Some(proxy_url) = proxy.filter(|value| !value.is_empty()) {
         builder =
             builder.proxy(reqwest::Proxy::all(&proxy_url).map_err(|error| error.to_string())?);
@@ -800,7 +845,7 @@ async fn http_request(
     if let Some(bytes) = body {
         request = request.body(bytes);
     }
-    let response = request.send().await.map_err(|error| error.to_string())?;
+    let mut response = request.send().await.map_err(|error| error.to_string())?;
 
     let status = response.status().as_u16();
     let response_headers = response
@@ -813,17 +858,21 @@ async fn http_request(
             )
         })
         .collect();
-    if response.content_length().unwrap_or(0) > MAX_RESPONSE_BYTES {
+    if response.content_length().unwrap_or(0) > cap {
         return Err("response too large".into());
     }
-    let bytes = response.bytes().await.map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > MAX_RESPONSE_BYTES {
-        return Err("response too large".into());
+    // Stream so the cap bites before the whole body sits in memory.
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        if body.len() as u64 + chunk.len() as u64 > cap {
+            return Err("response too large".into());
+        }
+        body.extend_from_slice(&chunk);
     }
     Ok(HttpResult {
         status,
         headers: response_headers,
-        body: bytes.to_vec(),
+        body,
     })
 }
 
@@ -834,6 +883,8 @@ struct LinkDownloads(Mutex<HashMap<String, Arc<AtomicBool>>>);
 struct LinkDownloadResult {
     sha256: String,
     bytes: u64,
+    /// The response's Content-Type, for callers that name the file from it.
+    content_type: Option<String>,
 }
 
 /// Stream a link-only book's bytes to the app data directory while hashing
@@ -850,9 +901,9 @@ async fn link_download(
     token: String,
     max_bytes: u64,
 ) -> Result<LinkDownloadResult, String> {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("only http(s) URLs are supported".into());
-    }
+    // Book links get the full policy up front: http(s) and no credentials.
+    let target = reqwest::Url::parse(&url).map_err(|_| "invalid URL".to_string())?;
+    check_bridge_url(&target, None).map_err(str::to_string)?;
     if !relative.starts_with("downloads/") {
         return Err("link downloads must target downloads/".into());
     }
@@ -879,22 +930,14 @@ async fn stream_link_download(
     max_bytes: u64,
     flag: &AtomicBool,
 ) -> Result<LinkDownloadResult, String> {
-    // Every redirect hop must stay on http(s); reqwest's limited() policy
-    // alone would allow a downgrade to another scheme.
-    let redirects = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 5 {
-            return attempt.error("too many redirects");
-        }
-        match attempt.url().scheme() {
-            "http" | "https" => attempt.follow(),
-            _ => attempt.error("redirect to an unsupported scheme"),
-        }
-    });
     let mut builder = reqwest::Client::builder()
-        // No total timeout: course videos can take a while. Connect timeouts
-        // still bound a dead endpoint, and the cancel token bounds the rest.
+        // No total timeout: course videos can take a while. The connect
+        // timeout bounds a dead endpoint, the read timeout a stalled stream
+        // (every chunk must arrive within a minute), and the cancel token
+        // bounds the rest.
         .connect_timeout(std::time::Duration::from_secs(30))
-        .redirect(redirects);
+        .read_timeout(std::time::Duration::from_secs(60))
+        .redirect(bridge_redirect_policy());
     if let Some(proxy_url) = proxy.filter(|value| !value.is_empty()) {
         builder =
             builder.proxy(reqwest::Proxy::all(&proxy_url).map_err(|error| error.to_string())?);
@@ -910,6 +953,11 @@ async fn stream_link_download(
     if !status.is_success() {
         return Err(format!("download failed: HTTP {status}"));
     }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
     let total = response.content_length();
     if max_bytes > 0 && total.is_some_and(|length| length > max_bytes) {
         return Err("download-too-large".into());
@@ -974,6 +1022,7 @@ async fn stream_link_download(
     Ok(LinkDownloadResult {
         sha256,
         bytes: received,
+        content_type,
     })
 }
 
@@ -1267,7 +1316,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_beneath, verify_update_signature};
+    use super::{check_bridge_url, resolve_beneath, verify_update_signature};
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -1345,6 +1394,47 @@ mod tests {
     #[test]
     fn rejects_malformed_update_signatures() {
         assert!(verify_update_signature(b"payload", "not-base64!", "also-not!", "1.0.0").is_err());
+    }
+
+    #[test]
+    fn bridge_urls_must_be_http_s_without_credentials() {
+        let url = |value: &str| reqwest::Url::parse(value).expect("parse");
+        assert_eq!(
+            check_bridge_url(&url("https://example.com/a.epub"), None),
+            Ok(())
+        );
+        assert_eq!(
+            check_bridge_url(&url("http://example.com/a.epub"), None),
+            Ok(())
+        );
+        assert_eq!(
+            check_bridge_url(&url("http://127.0.0.1:8787/v1/health"), None),
+            Ok(())
+        );
+        assert!(check_bridge_url(&url("ftp://example.com/a.epub"), None).is_err());
+        assert!(check_bridge_url(&url("file:///etc/passwd"), None).is_err());
+        assert!(check_bridge_url(&url("https://user:pass@example.com/a"), None).is_err());
+        assert!(check_bridge_url(&url("https://user@example.com/a"), None).is_err());
+    }
+
+    #[test]
+    fn bridge_redirects_never_downgrade_or_add_credentials() {
+        let url = |value: &str| reqwest::Url::parse(value).expect("parse");
+        let https = url("https://example.com/start");
+        let http = url("http://example.com/start");
+        assert_eq!(
+            check_bridge_url(&url("https://cdn.example.com/a"), Some(&https)),
+            Ok(())
+        );
+        assert_eq!(
+            check_bridge_url(&url("http://other.example.com/a"), Some(&http)),
+            Ok(())
+        );
+        // A secure origin may not be led onto a cleartext one.
+        assert!(check_bridge_url(&url("http://example.com/a"), Some(&https)).is_err());
+        // Whatever the origin, a hop never carries credentials.
+        assert!(check_bridge_url(&url("http://u:p@example.com/a"), Some(&http)).is_err());
+        assert!(check_bridge_url(&url("ftp://example.com/a"), Some(&https)).is_err());
     }
 
     #[test]

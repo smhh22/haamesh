@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Debug builds only (the `debug` source set overlays `main`): `tauri android
+  dev` loads the Vite dev server from the development machine over plain
+  http, and debuggable builds may trust user-installed CAs for inspection.
+  Release builds use the strict file under src/main.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

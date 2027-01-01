@@ -1630,3 +1630,150 @@ fn setup_page_and_endpoint_reject_forwarded_requests() {
     assert_eq!(server.get("/setup", None).status, 200);
     let _admin = server.setup_admin();
 }
+
+#[test]
+fn cors_answers_only_configured_origins() {
+    let server = start_server(|config| {
+        config.cors_origins = vec!["https://reader.example.com".to_string()];
+    });
+    let addr = server.addr;
+
+    // The browser asks before a request with an Authorization or conditional
+    // header; the answer names the origin and the headers the client uses.
+    let response = raw_request(
+        addr,
+        "OPTIONS",
+        "/v1/health",
+        &[
+            ("Origin", "https://reader.example.com"),
+            ("Access-Control-Request-Method", "PUT"),
+            (
+                "Access-Control-Request-Headers",
+                "authorization, if-none-match, content-type",
+            ),
+        ],
+        &[],
+    );
+    assert_eq!(response.status, 204);
+    assert_eq!(
+        response.header("access-control-allow-origin"),
+        Some("https://reader.example.com")
+    );
+    let allowed = response.header("access-control-allow-headers").unwrap();
+    for header in ["Authorization", "If-None-Match", "Content-Type"] {
+        assert!(allowed.contains(header), "{allowed}");
+    }
+    assert!(
+        response
+            .header("access-control-allow-methods")
+            .unwrap()
+            .contains("PUT")
+    );
+    // Cookie-based credentials are never allowed: the client uses a bearer header.
+    assert_eq!(response.header("access-control-allow-credentials"), None);
+
+    // The real request carries the headers, and the ETag the client reads for
+    // conditional writes is exposed.
+    let response = raw_request(
+        addr,
+        "GET",
+        "/v1/health",
+        &[("Origin", "https://reader.example.com")],
+        &[],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.header("access-control-allow-origin"),
+        Some("https://reader.example.com")
+    );
+    assert_eq!(
+        response.header("access-control-expose-headers"),
+        Some("ETag, Content-Range, Accept-Ranges")
+    );
+    assert_eq!(response.header("vary"), Some("Origin"));
+
+    // Errors carry the headers too, so the browser can read the stable code
+    // instead of reporting an opaque network failure.
+    let response = raw_request(
+        addr,
+        "GET",
+        "/v1/me",
+        &[("Origin", "https://reader.example.com")],
+        &[],
+    );
+    assert_eq!(response.status, 401);
+    assert_eq!(
+        response.header("access-control-allow-origin"),
+        Some("https://reader.example.com")
+    );
+    assert_eq!(response.error_code(), "unauthorized");
+
+    // Any other origin gets nothing: not a look-alike host, not an opaque origin.
+    for origin in [
+        "https://evil.example.com",
+        "https://reader.example.com.evil.com",
+        "https://reader.example.com:8443",
+        "null",
+    ] {
+        let response = raw_request(addr, "GET", "/v1/health", &[("Origin", origin)], &[]);
+        assert_eq!(
+            response.header("access-control-allow-origin"),
+            None,
+            "{origin}"
+        );
+        let preflight = raw_request(
+            addr,
+            "OPTIONS",
+            "/v1/health",
+            &[("Origin", origin), ("Access-Control-Request-Method", "GET")],
+            &[],
+        );
+        assert_ne!(preflight.status, 204, "{origin}");
+        assert_eq!(
+            preflight.header("access-control-allow-origin"),
+            None,
+            "{origin}"
+        );
+    }
+}
+
+#[test]
+fn cors_is_closed_by_default_and_opens_with_the_wildcard() {
+    let closed = start_server(|_| {});
+    let response = raw_request(
+        closed.addr,
+        "GET",
+        "/v1/health",
+        &[("Origin", "https://reader.example.com")],
+        &[],
+    );
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("access-control-allow-origin"), None);
+    let preflight = raw_request(
+        closed.addr,
+        "OPTIONS",
+        "/v1/health",
+        &[
+            ("Origin", "https://reader.example.com"),
+            ("Access-Control-Request-Method", "GET"),
+        ],
+        &[],
+    );
+    assert_ne!(preflight.status, 204);
+
+    let open = start_server(|config| config.cors_allow_any = true);
+    let response = raw_request(
+        open.addr,
+        "GET",
+        "/v1/health",
+        &[("Origin", "https://anything.example")],
+        &[],
+    );
+    assert_eq!(
+        response.header("access-control-allow-origin"),
+        Some("https://anything.example")
+    );
+    // Even the wildcard never echoes an opaque origin.
+    let response = raw_request(open.addr, "GET", "/v1/health", &[("Origin", "null")], &[]);
+    assert_eq!(response.header("access-control-allow-origin"), None);
+}

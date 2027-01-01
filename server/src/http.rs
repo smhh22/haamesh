@@ -17,6 +17,7 @@ use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Frame, Incoming};
 use hyper::header::HeaderValue;
+
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{HeaderMap, Request, Response, StatusCode};
@@ -38,6 +39,12 @@ use tokio_util::io::ReaderStream;
 pub const SERVER_NAME: &str = "hamesh-server";
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const HEADER_READ_TIMEOUT_SECS: u64 = 30;
+/// CORS for the web build of the app (ADR-0031). The client authenticates
+/// with a bearer header and reads the ETag for conditional writes, so both
+/// must be readable cross-origin; credentials (cookies) are never allowed.
+const CORS_METHODS: &str = "GET, HEAD, PUT, POST, DELETE, OPTIONS";
+const CORS_REQUEST_HEADERS: &str = "Authorization, Content-Type, If-Match, If-None-Match, Range";
+const CORS_EXPOSED_HEADERS: &str = "ETag, Content-Range, Accept-Ranges";
 
 type Body = UnsyncBoxBody<Bytes, std::io::Error>;
 
@@ -726,13 +733,72 @@ async fn route(
     }
 }
 
+/// The `Access-Control-Allow-Origin` value for this request, if its origin is
+/// allowed by the configuration.
+fn cors_origin(app: &App, headers: &HeaderMap) -> Option<String> {
+    let origin = headers.get("origin")?.to_str().ok()?;
+    app.config.cors_origin_for(origin)
+}
+
+fn add_cors_headers(headers: &mut HeaderMap, origin: &str) {
+    headers.insert("access-control-allow-origin", header_value(origin));
+    // The answer depends on the request origin; never let a shared cache
+    // hand one origin's response to another.
+    headers.insert("vary", HeaderValue::from_static("Origin"));
+    headers.insert(
+        "access-control-expose-headers",
+        HeaderValue::from_static(CORS_EXPOSED_HEADERS),
+    );
+}
+
+/// Answer a preflight for an allowed origin without touching auth or storage.
+fn preflight_response(origin: &str) -> Response<Body> {
+    let mut response = base_response(204, None, empty_body());
+    {
+        let headers = response.headers_mut();
+        add_cors_headers(headers, origin);
+        headers.insert(
+            "access-control-allow-methods",
+            HeaderValue::from_static(CORS_METHODS),
+        );
+        headers.insert(
+            "access-control-allow-headers",
+            HeaderValue::from_static(CORS_REQUEST_HEADERS),
+        );
+        headers.insert("access-control-max-age", HeaderValue::from_static("600"));
+    }
+    response
+}
+
 async fn handle_request(
     app: &App,
     request: Request<Incoming>,
     peer: Option<SocketAddr>,
 ) -> Response<Body> {
-    match route(app, request, peer).await {
-        Ok(response) => response,
-        Err(error) => error_response(&error),
+    let cors = cors_origin(app, request.headers());
+    // Browsers ask before a cross-origin request that carries an Authorization
+    // or conditional header. Without a configured origin the request falls
+    // through to the normal routing (405/404), as before this option existed.
+    if request.method().as_str() == "OPTIONS" {
+        if let Some(origin) = cors {
+            return preflight_response(&origin);
+        }
+    }
+    let outcome = route(app, request, peer).await;
+    match (outcome, cors) {
+        // Error responses carry the headers too, so the browser can read the
+        // stable error code instead of reporting an opaque network failure.
+        (Ok(response), Some(origin)) => {
+            let mut response = response;
+            add_cors_headers(response.headers_mut(), &origin);
+            response
+        }
+        (Ok(response), None) => response,
+        (Err(error), Some(origin)) => {
+            let mut response = error_response(&error);
+            add_cors_headers(response.headers_mut(), &origin);
+            response
+        }
+        (Err(error), None) => error_response(&error),
     }
 }

@@ -71,8 +71,29 @@ bound to loopback. The server itself does not terminate TLS.
 | `HAMESH_DEFAULT_QUOTA_BYTES` | `10737418240`    | Per-account quota (10 GiB; `0` unlimited) |
 | `HAMESH_WORKERS`             | `8`              | Tokio worker threads                      |
 | `HAMESH_PAIRING_TTL_SECS`    | `600`            | Device pairing session lifetime           |
+| `HAMESH_CORS_ORIGINS`        | _(unset)_        | Browser origins allowed to call the API   |
 
 Every command also accepts `--data-dir DIR`.
+
+## Browser clients (the web build)
+
+The desktop and Android apps reach the server through their own HTTP bridge
+and need nothing extra. The web build of the app runs in a browser, which
+applies the same-origin policy, so a server that should serve it lists the
+exact origins the web app is installed from:
+
+```sh
+HAMESH_CORS_ORIGINS=https://reader.example.com,http://localhost:5173
+```
+
+- Only those origins receive CORS headers. The server never echoes an
+  arbitrary origin, never allows cookies (`Access-Control-Allow-Credentials`
+  is not set), and every request still needs the device bearer token.
+- `HAMESH_CORS_ORIGINS=*` answers any origin. Nothing is granted that a page
+  does not already hold a token for, but any website's scripts could then try
+  to use a token they obtained some other way; prefer exact origins.
+- Serve the web app over HTTPS: the device token and the library key live in
+  that origin's browser storage.
 
 ## Admin commands
 

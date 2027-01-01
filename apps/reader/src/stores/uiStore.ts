@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { create } from 'zustand';
+import { initialLocale } from '../i18n';
 
 export type UiTheme = 'system' | 'light' | 'dark';
 export type UiLocale = 'en' | 'fa';
@@ -79,14 +80,8 @@ const readTheme = (): UiTheme => {
   return 'system';
 };
 
-const readLocale = (): UiLocale => {
-  try {
-    if (localStorage.getItem(LOCALE_KEY) === 'fa') return 'fa';
-  } catch {
-    // ignore
-  }
-  return 'en';
-};
+/** The user's choice, else the device language (see `i18n.ts`). */
+const readLocale = (): UiLocale => initialLocale();
 
 const readStringList = (key: string): string[] => {
   try {

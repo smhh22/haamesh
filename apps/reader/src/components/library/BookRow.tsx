@@ -60,9 +60,12 @@ export const BookRow = ({
 }: BookRowProps) => {
   const { t } = useTranslation();
   const percentFormat = new Intl.NumberFormat(locale === 'fa' ? 'fa-IR' : 'en-US');
+  // Books from another year say which year; this year's stay short.
+  const showYear = new Date(book.addedAt).getFullYear() !== new Date().getFullYear();
   const dateFormat = new Intl.DateTimeFormat(locale === 'fa' ? 'fa-IR' : 'en-US', {
     day: 'numeric',
     month: 'short',
+    ...(showYear ? { year: 'numeric' as const } : {}),
   });
 
   const authors = formatAuthorList(book.authors, locale) || t('library.unknownAuthor');

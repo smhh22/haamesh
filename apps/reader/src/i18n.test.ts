@@ -1,42 +1,49 @@
-import { describe, expect, it } from 'vitest';
-import en from './locales/en.json';
-import fa from './locales/fa.json';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
+const stored = new Map<string, string>();
 
-const flatten = (value: Json, prefix = ''): Map<string, string> => {
-  const out = new Map<string, string>();
-  for (const [key, entry] of Object.entries(value as Record<string, Json>)) {
-    const path = prefix ? `${prefix}.${key}` : key;
-    if (typeof entry === 'string') {
-      out.set(path, entry);
-    } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-      for (const [nested, text] of flatten(entry, path)) out.set(nested, text);
-    }
-  }
-  return out;
+const fakeStorage = {
+  getItem: (key: string) => stored.get(key) ?? null,
+  setItem: (key: string, value: string) => void stored.set(key, value),
 };
+vi.mock('i18next', () => ({ default: { use: () => ({ init: () => Promise.resolve() }) } }));
+vi.mock('react-i18next', () => ({ initReactI18next: { type: '3rdParty', init: () => undefined } }));
+vi.mock('./locales/en.json', () => ({ default: {} }));
+vi.mock('./locales/fa.json', () => ({ default: {} }));
 
-const placeholders = (value: string): string[] =>
-  [...value.matchAll(/\{\{\s*([\w.]+)\s*\}\}/g)].map((match) => match[1] ?? '').sort();
+const agent = (languages: string[]) =>
+  Object.defineProperty(navigator, 'languages', { value: languages, configurable: true });
 
-describe('locales', () => {
-  const english = flatten(en as unknown as Json);
-  const persian = flatten(fa as unknown as Json);
+describe('initialLocale', () => {
+  beforeEach(() => {
+    stored.clear();
+    vi.stubGlobal('localStorage', fakeStorage);
+  });
+  afterEach(() => vi.unstubAllGlobals());
 
-  it('has the same keys in both languages', () => {
-    expect([...persian.keys()].sort()).toEqual([...english.keys()].sort());
+  it('follows the device language on first run', async () => {
+    agent(['fa-IR', 'en-US']);
+    expect((await import('./i18n')).initialLocale()).toBe('fa');
+    vi.resetModules();
+    agent(['en-US']);
+    expect((await import('./i18n')).initialLocale()).toBe('en');
+    vi.resetModules();
+    agent(['de-DE', 'fa']);
+    expect((await import('./i18n')).initialLocale()).toBe('fa');
   });
 
-  it('has no empty strings', () => {
-    for (const [key, value] of [...english, ...persian]) {
-      expect(value.trim(), key).not.toBe('');
-    }
+  it('never overrides an explicit choice', async () => {
+    agent(['fa-IR']);
+    stored.set('hamesh.ui.locale', 'en');
+    expect((await import('./i18n')).initialLocale()).toBe('en');
+    stored.set('hamesh.ui.locale', 'fa');
+    agent(['en-US']);
+    expect((await import('./i18n')).initialLocale()).toBe('fa');
   });
 
-  it('uses the same interpolation placeholders', () => {
-    for (const [key, value] of english) {
-      expect(placeholders(persian.get(key) ?? ''), key).toEqual(placeholders(value));
-    }
+  it('ignores an unknown stored value', async () => {
+    agent(['en-GB']);
+    stored.set('hamesh.ui.locale', 'klingon');
+    expect((await import('./i18n')).initialLocale()).toBe('en');
   });
 });

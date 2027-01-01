@@ -207,7 +207,7 @@ async fn write_remote_file(sftp: &SftpSession, path: &str, data: &[u8]) -> Resul
             .unwrap_or_default()
     );
     let temp = format!("{path}.tmp-{unique}");
-    if let Err(error) = write_created(sftp, temp.as_str(), data).await {
+    if write_created(sftp, temp.as_str(), data).await.is_err() {
         // The open failed because an ancestor is missing, not because of the
         // write itself: create the parents and retry once.
         ensure_parents(sftp, path).await?;

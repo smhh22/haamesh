@@ -152,6 +152,21 @@ fn data_list(app: tauri::AppHandle, relative: String) -> Result<Vec<String>, Str
     Ok(names)
 }
 
+/// What this build can do. Local-folder and SFTP sync need a desktop shell
+/// (a native folder picker, long-lived SSH sessions); the web build and the
+/// mobile apps report false so the UI never offers them.
+#[derive(serde::Serialize)]
+struct PlatformCaps {
+    desktop_sync: bool,
+}
+
+#[tauri::command]
+fn platform_caps() -> PlatformCaps {
+    PlatformCaps {
+        desktop_sync: !cfg!(any(target_os = "android", target_os = "ios")),
+    }
+}
+
 /// Start (or report) the loopback media server (ADR-0023). Returns the
 /// token-gated URL prefix the player builds video URLs from.
 #[tauri::command]
@@ -1253,6 +1268,7 @@ pub fn run() {
             data_remove,
             data_list,
             media_server_start,
+            platform_caps,
             initial_book_path,
             read_external_file,
             db_execute,

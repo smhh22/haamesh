@@ -2,6 +2,7 @@ import type { BookRecord } from '@hamesh/storage';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { persistReadingState } from '../../services/libraryPersistence';
+import { bookStatus, statusForProgress } from '../../services/readingStatus';
 import { type AudioSpeed, audioSpeeds, useAudioStore } from '../../stores/audioStore';
 import { useReadingStore } from '../../stores/readingStore';
 import { PauseIcon, PlayIcon } from './icons';
@@ -15,15 +16,24 @@ export interface PlayerBarProps {
 
 const SAVE_INTERVAL_MS = 5000;
 
-/** Module-level so hooks never depend on an unstable closure (ADR-0021). */
-const saveAudioPosition = (bookId: string, atSeconds: number, total: number): void => {
-  if (!(atSeconds > 0) || !Number.isFinite(atSeconds)) return;
+/**
+ * Module-level so hooks never depend on an unstable closure (ADR-0021).
+ * Position 0 is a real position (rewound to the start); the end of the file
+ * finishes the book (R3).
+ */
+const saveAudioPosition = (
+  bookId: string,
+  atSeconds: number,
+  total: number,
+  ended = false,
+): void => {
+  if (!Number.isFinite(atSeconds)) return;
   const fraction = total > 0 ? Math.min(1, atSeconds / total) : 0;
   const state = {
     bookId,
     locator: { kind: 'audio', seconds: atSeconds, fraction } as const,
     fraction,
-    status: 'reading' as const,
+    status: statusForProgress(fraction, bookStatus(bookId), ended),
     updatedAt: Date.now(),
   };
   useReadingStore.getState().save(state);
@@ -59,6 +69,9 @@ export const PlayerBar = ({ book, file, onClose }: PlayerBarProps) => {
   // Saved position from the reading store; applied once the metadata loads
   // (currentTime is unreliable before that).
   const pendingSeekRef = useRef(0);
+  // True once the position in the element is the user's (played, paused, or
+  // sought) rather than whatever the element holds before metadata loads.
+  const positionedRef = useRef(false);
 
   // The object URL is created and revoked in the same effect so StrictMode's
   // double mount never leaves the <audio> pointing at a revoked blob.
@@ -78,7 +91,9 @@ export const PlayerBar = ({ book, file, onClose }: PlayerBarProps) => {
     const start = state?.locator?.kind === 'audio' ? state.locator.seconds : 0;
     pendingSeekRef.current = Number.isFinite(start) && start > 0 ? start : 0;
     return () => {
-      saveAudioPosition(book.id, audio.currentTime, audio.duration || 0);
+      if (positionedRef.current) {
+        saveAudioPosition(book.id, audio.currentTime, audio.duration || 0);
+      }
     };
   }, [book.id]);
 
@@ -101,6 +116,7 @@ export const PlayerBar = ({ book, file, onClose }: PlayerBarProps) => {
   const toggle = (): void => {
     const audio = audioRef.current;
     if (!audio) return;
+    positionedRef.current = true;
     if (audio.paused) void audio.play();
     else {
       audio.pause();
@@ -111,12 +127,14 @@ export const PlayerBar = ({ book, file, onClose }: PlayerBarProps) => {
   const skip = (delta: number): void => {
     const audio = audioRef.current;
     if (!audio) return;
+    positionedRef.current = true;
     audio.currentTime = Math.max(0, Math.min(audio.duration || 0, audio.currentTime + delta));
   };
 
   const seek = (value: number): void => {
     const audio = audioRef.current;
     if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+    positionedRef.current = true;
     audio.currentTime = value * audio.duration;
   };
 
@@ -139,11 +157,14 @@ export const PlayerBar = ({ book, file, onClose }: PlayerBarProps) => {
             pendingSeekRef.current = 0;
           }
         }}
-        onPlay={() => setPlaying(true)}
+        onPlay={() => {
+          positionedRef.current = true;
+          setPlaying(true);
+        }}
         onPause={() => setPlaying(false)}
         onEnded={() => {
           const audio = audioRef.current;
-          if (audio) saveAudioPosition(book.id, audio.currentTime, audio.duration || 0);
+          if (audio) saveAudioPosition(book.id, audio.currentTime, audio.duration || 0, true);
           setPlaying(false);
         }}
       />

@@ -3,10 +3,10 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isTauriRuntime } from '../services/dataStore';
 import { isLocalFolderAvailable, pickSyncFolder } from '../services/localFolderFs';
+import { loadPlatformCaps } from '../services/platformCaps';
 import { isSftpAvailable } from '../services/sftpFs';
 import {
   completeDropboxConnect,
-  isAndroidPlatform,
   isProviderConfigured,
   loadSyncConfig,
   newProvider,
@@ -58,6 +58,20 @@ export const SyncSettings = ({ showHeading = true, showLede = true }: SyncSettin
     [],
   );
 
+  const [folderError, setFolderError] = useState(false);
+  // Which providers can be offered comes from the shell; refresh once the
+  // answer arrives (it is requested at startup).
+  const [capsVersion, setCapsVersion] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    void loadPlatformCaps().then(() => {
+      if (alive) setCapsVersion((version) => version + 1);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  void capsVersion;
   const commit = (next: SyncConfig) => {
     setConfig(next);
     saveSyncConfig(next);
@@ -172,16 +186,12 @@ export const SyncSettings = ({ showHeading = true, showLede = true }: SyncSettin
     : t('sync.never');
 
   const addOptions = [
-    ...(!isAndroidPlatform()
-      ? [
-          {
-            value: 'hamesh-server',
-            label: t('sync.addHameshServer'),
-            kind: 'hamesh-server' as const,
-            overrides: {},
-          },
-        ]
-      : []),
+    {
+      value: 'hamesh-server',
+      label: t('sync.addHameshServer'),
+      kind: 'hamesh-server' as const,
+      overrides: {},
+    },
     {
       value: 'webdav:generic',
       label: t('sync.webdavGeneric'),
@@ -702,9 +712,12 @@ export const SyncSettings = ({ showHeading = true, showLede = true }: SyncSettin
                       type="button"
                       className="reader-action"
                       onClick={() => {
-                        void pickSyncFolder().then((path) => {
-                          if (path) patchProvider(provider.id, { localFolder: path });
-                        });
+                        setFolderError(false);
+                        void pickSyncFolder()
+                          .then((path) => {
+                            if (path) patchProvider(provider.id, { localFolder: path });
+                          })
+                          .catch(() => setFolderError(true));
                       }}
                     >
                       {t('sync.chooseFolder')}
@@ -712,9 +725,11 @@ export const SyncSettings = ({ showHeading = true, showLede = true }: SyncSettin
                   </div>
                 </div>
                 <p className="hint sync-field-hint">
-                  {provider.preset === SYNCTHING_PRESET
-                    ? t('sync.syncthingHint')
-                    : t('sync.folderHint')}
+                  {folderError
+                    ? t('sync.errors.FOLDER_PICK_FAILED')
+                    : provider.preset === SYNCTHING_PRESET
+                      ? t('sync.syncthingHint')
+                      : t('sync.folderHint')}
                 </p>
               </>
             ) : null}

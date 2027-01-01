@@ -6,13 +6,14 @@
  */
 import { type FolderFs, ProviderError } from '@hamesh/sync';
 import { isTauriRuntime } from './dataStore';
+import { platformCaps } from './platformCaps';
 
 const invokeFs = async <T>(command: string, args: Record<string, unknown>): Promise<T> => {
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<T>(command, args);
 };
 
-export const isSftpAvailable = (): boolean => isTauriRuntime();
+export const isSftpAvailable = (): boolean => platformCaps().desktopSync;
 
 export interface SftpConnection {
   host: string;

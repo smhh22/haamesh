@@ -193,19 +193,27 @@ const UpdatesSection = () => {
 
   return (
     <>
-      <div className="setting-row">
-        <span>
-          {t('settings.version')} {version || '—'}
-        </span>
-        <button
-          type="button"
-          className="reader-action"
-          disabled={checking || !supportsInAppUpdate()}
-          onClick={() => void checkUpdates()}
-        >
-          {checking ? t('sync.working') : t('settings.checkUpdates')}
-        </button>
-      </div>
+      {supportsInAppUpdate() ? (
+        <>
+          <div className="setting-row">
+            <span>
+              {t('settings.version')} {version || '—'}
+            </span>
+            <button
+              type="button"
+              className="reader-action"
+              disabled={checking}
+              onClick={() => void checkUpdates()}
+            >
+              {checking ? t('sync.working') : t('settings.checkUpdates')}
+            </button>
+          </div>
+        </>
+      ) : (
+        // The web build has no installer to hand off to; say so instead of
+        // showing a disabled button next to a version it cannot know.
+        <p className="hint">{t('settings.updatesExternal')}</p>
+      )}
       {pendingUpdate ? (
         <div className="setting-row">
           <div className="update-summary">

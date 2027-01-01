@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { persistReadingState } from '../../services/libraryPersistence';
 import { mediaUrlFor } from '../../services/mediaServer';
+import { bookStatus, statusForProgress } from '../../services/readingStatus';
 import { useReadingStore } from '../../stores/readingStore';
 import { ChevronLeftIcon } from './icons';
 
@@ -14,15 +15,24 @@ export interface VideoViewProps {
 
 const SAVE_INTERVAL_MS = 5000;
 
-/** Module-level so hooks never depend on an unstable callback identity. */
-const saveVideoPosition = (bookId: string, atSeconds: number, total: number): void => {
-  if (!(atSeconds > 0) || !Number.isFinite(atSeconds)) return;
+/**
+ * Module-level so hooks never depend on an unstable callback identity.
+ * Position 0 is a real position (rewound to the start); the end of the file
+ * finishes the book (R3).
+ */
+const saveVideoPosition = (
+  bookId: string,
+  atSeconds: number,
+  total: number,
+  ended = false,
+): void => {
+  if (!Number.isFinite(atSeconds)) return;
   const fraction = total > 0 ? Math.min(1, atSeconds / total) : 0;
   const state = {
     bookId,
     locator: { kind: 'time', seconds: atSeconds, fraction } as const,
     fraction,
-    status: 'reading' as const,
+    status: statusForProgress(fraction, bookStatus(bookId), ended),
     updatedAt: Date.now(),
   };
   useReadingStore.getState().save(state);
@@ -71,7 +81,10 @@ export const VideoView = ({ book, file, onClose }: VideoViewProps) => {
   useEffect(() => {
     return () => {
       const video = videoRef.current;
-      if (video) saveVideoPosition(book.id, video.currentTime, video.duration || 0);
+      // Only once the position is the user's, never before metadata loads.
+      if (video && video.dataset.positioned === 'true') {
+        saveVideoPosition(book.id, video.currentTime, video.duration || 0);
+      }
     };
   }, [book.id]);
 
@@ -118,13 +131,19 @@ export const VideoView = ({ book, file, onClose }: VideoViewProps) => {
             }
           }}
           onTimeUpdate={onTimeUpdate}
+          onPlay={() => {
+            if (videoRef.current) videoRef.current.dataset.positioned = 'true';
+          }}
+          onSeeked={() => {
+            if (videoRef.current) videoRef.current.dataset.positioned = 'true';
+          }}
           onPause={() => {
             const video = videoRef.current;
             if (video) saveVideoPosition(book.id, video.currentTime, video.duration || 0);
           }}
           onEnded={() => {
             const video = videoRef.current;
-            if (video) saveVideoPosition(book.id, video.currentTime, video.duration || 0);
+            if (video) saveVideoPosition(book.id, video.currentTime, video.duration || 0, true);
           }}
           onError={() => setFailed(true)}
         />

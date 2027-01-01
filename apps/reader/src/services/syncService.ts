@@ -33,6 +33,7 @@ import {
   sweepOrphanBookFiles,
 } from './libraryPersistence';
 import { createLocalFolderFs, isLocalFolderAvailable, restoreSyncRoot } from './localFolderFs';
+import { loadPlatformCaps } from './platformCaps';
 import { connectSftp, createSftpFs, isSftpAvailable } from './sftpFs';
 import { finishStartupRun, markStartup } from './startupTrace';
 import { createSqlSyncStore, getOrCreateDeviceId } from './syncStore';
@@ -221,14 +222,6 @@ export const decodeLibraryKey = (text: string): Uint8Array => {
   for (let index = 0; index < 32; index += 1) out[index] = binary.charCodeAt(index);
   return out;
 };
-
-/**
- * Android has no secure OS keychain yet, so the server provider (which stores
- * a bearer token and the library key) is not offered there until the Android
- * keystore work lands.
- */
-export const isAndroidPlatform = (): boolean =>
-  typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
 
 /** Legacy single-provider shape (pre-mirroring) — migrated on load. */
 interface LegacyConfig {
@@ -460,6 +453,8 @@ export const resolveProviderSecrets = (provider: SyncProviderConfig): Promise<Sy
 
 /** One-way migrations: legacy plaintext password → OS keychain. */
 export const initSyncSecurity = async (): Promise<void> => {
+  // Which sync providers this build can offer comes from the shell.
+  await loadPlatformCaps();
   if (!isTauriRuntime()) return;
   // Android now has a real keystore; move any fallback secrets into it first.
   await migrateFallbackSecrets();

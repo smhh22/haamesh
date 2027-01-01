@@ -6,6 +6,7 @@
  */
 import { formatHlc, type HybridLogicalClock } from '@hamesh/core';
 import type { Envelope } from './envelope';
+import { isFetchableUrl } from './fetchUrl';
 import type { IndexDoc, RecordDoc } from './indexDoc';
 import {
   decodeIndexDoc,
@@ -23,7 +24,8 @@ import { ProviderError } from './provider';
 import { sha256Hex } from './providers/awsV4';
 
 /** Downloads larger than this are rejected before they reach storage. */
-const MAX_BLOB_BYTES = 1024 * 1024 * 1024;
+/** Hard ceiling for one book blob the engine will read into memory. */
+export const MAX_BLOB_BYTES = 1024 * 1024 * 1024;
 /** Covers are thumbnails; anything larger is skipped rather than synced. */
 const MAX_COVER_BYTES = 512 * 1024;
 
@@ -516,7 +518,7 @@ export const createSyncEngine = (options: SyncOptions) => {
             }
           } else if (!remoteBlob && !localBlob && syncViaUrl && fetchUrl) {
             const sourceUrl = meta.sourceUrl;
-            if (typeof sourceUrl !== 'string' || !/^https?:\/\//i.test(sourceUrl)) continue;
+            if (typeof sourceUrl !== 'string' || !isFetchableUrl(sourceUrl)) continue;
             let data: ArrayBuffer;
             try {
               data = await fetchUrl(sourceUrl);
@@ -728,7 +730,7 @@ export const downloadBookBlobs = async (input: BookDownloadInput): Promise<BookD
     }
     const sourceUrl = input.sourceUrl;
     if (typeof sourceUrl === 'string' && input.fetchUrl) {
-      if (!/^https?:\/\//i.test(sourceUrl)) {
+      if (!isFetchableUrl(sourceUrl)) {
         return { ok: false, code: 'INTEGRITY', error: `invalid source URL: ${sourceUrl}` };
       }
       let data: ArrayBuffer;

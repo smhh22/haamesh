@@ -7,9 +7,11 @@
  */
 import { sha256Hex } from '@hamesh/engine';
 import type { BookFormat, BookRecord } from '@hamesh/storage';
+import { type FetchLike, normalizeFetchUrl } from '@hamesh/sync';
 import { replaceGroupOrderEntry } from '../library/groups';
 import { useLibraryStore } from '../stores/libraryStore';
 import { isTauriRuntime } from './dataStore';
+import { providerFetch } from './httpFetch';
 import { importBookFile } from './importBook';
 import { deletePersistedBook, persistBook, persistGroup } from './libraryPersistence';
 
@@ -65,11 +67,10 @@ const FORMAT_BY_EXT: Record<string, BookFormat> = {
   ogg: 'audio',
   wav: 'audio',
   flac: 'audio',
+  opus: 'audio',
   mp4: 'video',
-  m4v: 'video',
   webm: 'video',
   mkv: 'video',
-  mov: 'video',
 };
 
 const FORMAT_BY_TYPE = (type: string): BookFormat | null => {
@@ -81,19 +82,17 @@ const FORMAT_BY_TYPE = (type: string): BookFormat | null => {
   return null;
 };
 
-/** Validate and canonicalize a link; credentials never belong in book URLs. */
+/**
+ * Validate and canonicalize a link. The shared URL policy (http(s) only, no
+ * credentials) applies; the fragment is dropped because it never reaches the
+ * server and would otherwise split the pending identity.
+ */
 export const normalizeLinkUrl = (raw: string): URL => {
   let parsed: URL;
   try {
-    parsed = new URL(raw.trim());
-  } catch {
-    throw new LinkImportError('URL_INVALID', 'not a URL');
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new LinkImportError('URL_INVALID', 'only http(s) links are supported');
-  }
-  if (parsed.username || parsed.password) {
-    throw new LinkImportError('URL_INVALID', 'credentials in links are not allowed');
+    parsed = normalizeFetchUrl(raw);
+  } catch (error) {
+    throw new LinkImportError('URL_INVALID', error instanceof Error ? error.message : 'not a URL');
   }
   parsed.hash = '';
   return parsed;
@@ -136,9 +135,14 @@ export interface LinkProbe {
 /**
  * HEAD probe for the content type and size. A server that rejects HEAD (405,
  * 501) still yields a format from the URL extension; the streaming download
- * enforces the cap on the body regardless.
+ * enforces the cap on the body regardless. Unless a fetch is injected, the
+ * probe uses the app's network path: the proxy-aware bridge on desktop, plain
+ * fetch on the web.
  */
-export const probeLink = async (url: URL, fetchImpl: typeof fetch = fetch): Promise<LinkProbe> => {
+export const probeLink = async (
+  url: URL,
+  fetchImpl: FetchLike = providerFetch(''),
+): Promise<LinkProbe> => {
   let contentType: string | null = null;
   let size: number | null = null;
   try {
@@ -193,6 +197,8 @@ export const pendingBookRecord = async (url: URL, probe: LinkProbe): Promise<Boo
 export interface LinkDownloadOutcome {
   sha256: string;
   bytes: Uint8Array;
+  /** The response's Content-Type, when the server sent one. */
+  contentType: string | null;
 }
 
 export interface LinkDownloadOptions {
@@ -208,7 +214,7 @@ const downloadWeb = async (
   url: URL,
   options: LinkDownloadOptions,
   signal: AbortSignal,
-): Promise<{ bytes: Uint8Array; sha256: string }> => {
+): Promise<LinkDownloadOutcome> => {
   const cap = MAX_CAP_BYTES();
   let response: Response;
   try {
@@ -218,6 +224,7 @@ const downloadWeb = async (
     throw new LinkImportError('NETWORK', String(error));
   }
   if (!response.ok) throw new LinkImportError('NETWORK', `HTTP ${response.status}`);
+  const contentType = response.headers.get('content-type');
   const total = Number(response.headers.get('content-length')) || null;
   if (total !== null && cap > 0 && total > cap) {
     throw new LinkImportError('TOO_LARGE', 'link is larger than the size cap');
@@ -249,17 +256,25 @@ const downloadWeb = async (
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return { bytes, sha256: await sha256Hex(bytes) };
+  return { bytes, sha256: await sha256Hex(bytes), contentType };
 };
 
+/**
+ * Desktop path: the Rust bridge streams to a temp file under `downloads/`.
+ * An abort signal reaches the stream through `link_cancel` with the same
+ * token the download was registered under, so the socket closes now rather
+ * than when the next chunk happens to arrive.
+ */
 const downloadDesktop = async (
   url: URL,
   options: LinkDownloadOptions,
-): Promise<{ bytes: Uint8Array; sha256: string }> => {
+  signal: AbortSignal,
+): Promise<LinkDownloadOutcome> => {
   const { invoke } = await import('@tauri-apps/api/core');
   const { listen } = await import('@tauri-apps/api/event');
   const { readAppProxy } = await import('./httpFetch');
   const { createDataStore } = await import('./dataStore');
+  if (signal.aborted) throw new LinkImportError('CANCELLED', 'cancelled');
   const unlisten = await listen<{ token: string; received: number; total: number | null }>(
     'link-download-progress',
     (event) => {
@@ -268,8 +283,16 @@ const downloadDesktop = async (
       options.onProgress?.(total ? Math.min(1, received / total) : null, received, total ?? null);
     },
   );
+  const onAbort = () => {
+    void invoke('link_cancel', { token: options.token }).catch(() => undefined);
+  };
+  signal.addEventListener('abort', onAbort);
   try {
-    const result = await invoke<{ sha256: string; bytes: number }>('link_download', {
+    const result = await invoke<{
+      sha256: string;
+      bytes: number;
+      content_type: string | null;
+    }>('link_download', {
       url: url.toString(),
       relative: options.tempRelative,
       proxy: readAppProxy() || null,
@@ -279,7 +302,7 @@ const downloadDesktop = async (
     const store = await createDataStore();
     const bytes = store ? await store.read(options.tempRelative) : null;
     if (!bytes) throw new LinkImportError('STORAGE', 'downloaded file missing');
-    return { bytes, sha256: result.sha256 };
+    return { bytes, sha256: result.sha256, contentType: result.content_type };
   } catch (error) {
     if (error instanceof LinkImportError) throw error;
     if (typeof error === 'string') {
@@ -289,21 +312,18 @@ const downloadDesktop = async (
     }
     throw error;
   } finally {
+    signal.removeEventListener('abort', onAbort);
     unlisten();
   }
 };
 
-/** Fetch a pending link's bytes with progress; cancel via `cancelLinkDownload`. */
+/** Fetch a link's bytes with progress; cancel through the abort signal. */
 export const downloadLink = async (
   url: URL,
   options: LinkDownloadOptions,
   signal: AbortSignal,
-): Promise<LinkDownloadOutcome> => {
-  const outcome = isTauriRuntime()
-    ? await downloadDesktop(url, options)
-    : await downloadWeb(url, options, signal);
-  return outcome;
-};
+): Promise<LinkDownloadOutcome> =>
+  isTauriRuntime() ? downloadDesktop(url, options, signal) : downloadWeb(url, options, signal);
 
 /** Cancel a desktop stream by its token (the web path uses AbortSignal). */
 export const cancelLinkDownload = async (token: string): Promise<void> => {
@@ -316,9 +336,37 @@ export const cancelLinkDownload = async (token: string): Promise<void> => {
   }
 };
 
+/**
+ * Run a desktop download that streams into a temp file and always remove the
+ * file afterwards, whether the bytes were imported, deduped, or cancelled.
+ */
+export const withTempDownload = async <T>(
+  tempRelative: string,
+  run: () => Promise<T>,
+): Promise<T> => {
+  try {
+    return await run();
+  } finally {
+    if (isTauriRuntime()) {
+      try {
+        const { createDataStore } = await import('./dataStore');
+        const store = await createDataStore();
+        await store?.remove(tempRelative);
+      } catch {
+        // Best-effort cleanup of the streamed temp file.
+      }
+    }
+  }
+};
+
 export interface MaterializeOptions {
   onProgress?: (fraction: number | null, received: number, total: number | null) => void;
   signal: AbortSignal;
+  /**
+   * The cancel token the caller will abort by. It must be the same one the
+   * download is registered under, or `cancelLinkDownload` stops nothing.
+   */
+  token?: string;
 }
 
 export interface MaterializeResult {
@@ -342,26 +390,11 @@ export const materializePendingBook = async (
   const sourceUrl = book.identifiers.sourceUrl;
   if (!sourceUrl) throw new LinkImportError('URL_INVALID', 'pending book has no link');
   const url = normalizeLinkUrl(sourceUrl);
-  const token = crypto.randomUUID();
+  const token = options.token ?? crypto.randomUUID();
   const tempRelative = `downloads/${book.id}.${book.format}`;
-  let outcome: LinkDownloadOutcome;
-  try {
-    outcome = await downloadLink(
-      url,
-      { token, tempRelative, onProgress: options.onProgress },
-      options.signal,
-    );
-  } finally {
-    if (isTauriRuntime()) {
-      try {
-        const { createDataStore } = await import('./dataStore');
-        const store = await createDataStore();
-        await store?.remove(tempRelative);
-      } catch {
-        // Best-effort cleanup of the streamed temp file.
-      }
-    }
-  }
+  const outcome = await withTempDownload(tempRelative, () =>
+    downloadLink(url, { token, tempRelative, onProgress: options.onProgress }, options.signal),
+  );
 
   const existing = useLibraryStore.getState().books.find((item) => item.id === outcome.sha256);
   if (existing) {

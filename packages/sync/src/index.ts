@@ -65,10 +65,13 @@ export {
   downloadBookBlobs,
   INDEX_PATH,
   legacyTimestamp,
+  MAX_BLOB_BYTES,
   REMOTE_ROOT,
 } from './engine';
 export type { Envelope } from './envelope';
 export { makeEnvelope, mergeEnvelope } from './envelope';
+export type { FetchUrlErrorCode } from './fetchUrl';
+export { FetchUrlError, isFetchableUrl, normalizeFetchUrl } from './fetchUrl';
 export type {
   ServerAuthResult,
   ServerDevice,

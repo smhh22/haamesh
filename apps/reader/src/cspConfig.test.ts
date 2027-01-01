@@ -8,6 +8,11 @@ import { describe, expect, it } from 'vitest';
  * also functional requirements:
  * - connect-src 'self': foliate's PDF loader fetches its text-layer CSS from
  *   the app itself; without 'self' every PDF import fails under tauri://.
+ *   Nothing else may connect out directly: every network call the shell
+ *   makes (sync providers, updater, translation, link downloads, URL
+ *   imports) goes through the Rust bridge, which applies the proxy, redirect,
+ *   and size policies. A renderer that is ever compromised cannot exfiltrate
+ *   with fetch/XHR/WebSocket on its own.
  * - worker-src blob: pdf.js may wrap its worker in a blob URL.
  * - media-src http://127.0.0.1:*: video books stream from the token-gated
  *   loopback media server (ADR-0023); asset:// cannot serve media on Linux.
@@ -21,6 +26,13 @@ const csp = config.app?.security?.csp ?? '';
 describe('Tauri CSP', () => {
   it('allows same-origin fetches for book assets', () => {
     expect(csp).toMatch(/connect-src[^;]*'self'/);
+  });
+
+  it('lets the shell reach the network only through the Rust bridge', () => {
+    expect(csp).toMatch(/(?:^|;)\s*connect-src 'self' ipc: http:\/\/ipc\.localhost(?:;|$)/);
+    // No scheme-wide, wildcard, or inline sources (http appears only as the
+    // Tauri IPC origin pinned above).
+    expect(csp).not.toMatch(/connect-src[^;]*(https:|\*|blob:|data:)/);
   });
 
   it('allows blob workers for the PDF engine', () => {

@@ -192,7 +192,9 @@ test('imports a link-only book and materializes it on first open', async ({ page
   });
   await page.goto('/');
 
-  await page.getByRole('button', { name: 'Add from URL' }).click();
+  // The topbar entry; an empty library repeats the same action in its
+  // onboarding panel, so the lookup is scoped.
+  await page.locator('.topbar').getByRole('button', { name: 'Add from URL' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add from URL' });
   await dialog.getByLabel('Book URL').fill('https://books.example/persian.epub');
   await dialog.getByText('Keep only the link; the file downloads when you open it').click();
@@ -539,7 +541,7 @@ test('keeps the last failed sync round visible', async ({ page }) => {
 
   // The library toolbar carries the same action: run a round and surface the
   // failure without opening settings.
-  await dialog.getByRole('button', { name: 'Back to reading' }).click();
+  await dialog.getByRole('button', { name: 'Close' }).click();
   const librarySync = page.locator('.library-toolbar').getByRole('button', { name: 'Sync now' });
   await expect(librarySync).toBeVisible();
   await librarySync.click();
@@ -557,7 +559,7 @@ test('keeps the last failed sync round visible', async ({ page }) => {
   await expect(reopened.locator('.sync-last-error')).toContainText('Could not reach the server.');
 
   // The same stored report is localized when the UI is Persian.
-  await reopened.getByRole('button', { name: 'Back to reading' }).click();
+  await reopened.getByRole('button', { name: 'Close' }).click();
   await page.getByRole('button', { name: 'Switch to Persian' }).click();
   await page.getByRole('button', { name: 'تنظیمات' }).click();
   const persian = page.getByRole('dialog', { name: 'تنظیمات' });
@@ -1879,6 +1881,87 @@ test('catalog rows, continue strip, filters, and row menu', async ({ page }) => 
   await expect(page.getByRole('dialog', { name: 'Book details' })).toBeVisible();
 });
 
+test('an empty library shows the onboarding panel instead of filters', async ({ page }) => {
+  await page.goto('/');
+  const panel = page.locator('.onboarding');
+  await expect(panel.getByRole('heading', { name: 'Your library starts here' })).toBeVisible();
+  // Every way in is one click, and the drop hint still applies.
+  await expect(panel.getByRole('button', { name: 'Import books' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Add from URL' })).toBeVisible();
+  await expect(panel.getByText(/Drop EPUB, PDF, or Markdown files here/)).toBeVisible();
+  // Nothing to filter, sort, or lay out until the first book exists.
+  await expect(page.locator('.library-toolbar .filter-chips')).toBeHidden();
+  await expect(page.locator('.sort-select')).toBeHidden();
+  await expect(page.locator('.view-switcher')).toBeHidden();
+
+  // The panel's Import button opens the same picker as the toolbar.
+  const chooser = page.waitForEvent('filechooser');
+  await panel.getByRole('button', { name: 'Import books' }).click();
+  await (await chooser).setFiles(fixture);
+  await expect(page.locator('.book-card')).toHaveCount(1);
+  await expect(panel).toHaveCount(0);
+  await expect(page.locator('.sort-select')).toBeVisible();
+  await expect(page.locator('.filter-chips')).toBeVisible();
+});
+
+test('settings keep the network path under Advanced and close from the library', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Settings' });
+  // The library's settings page closes; it never promised a book underneath.
+  await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Back to reading' })).toHaveCount(0);
+  // General leads with the everyday preferences; the proxy lives elsewhere.
+  await expect(dialog.getByRole('button', { name: 'Dark', exact: true })).toBeVisible();
+  await expect(dialog.locator('#app-proxy')).toHaveCount(0);
+  await expect(dialog.locator('#link-size-cap')).toHaveCount(0);
+  const nav = dialog.locator('nav.settings-nav');
+  await expect(nav.getByRole('button')).toHaveText([
+    'General',
+    'Keyboard shortcuts',
+    'Translation',
+    'Sync',
+    'Updates',
+    'Advanced',
+    'About',
+  ]);
+  await nav.getByRole('button', { name: 'Advanced' }).click();
+  await expect(dialog.locator('#app-proxy')).toBeVisible();
+  await expect(dialog.locator('#link-size-cap')).toBeVisible();
+});
+
+test.describe('first-run language', () => {
+  test.use({ locale: 'fa-IR' });
+
+  test('follows a Persian device, and an explicit choice wins', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
+    await expect(page.getByRole('button', { name: 'تنظیمات' })).toBeVisible();
+    // Choosing English is remembered across reloads despite the device.
+    await page.getByRole('button', { name: 'تغییر به انگلیسی' }).click();
+    await expect(page.locator('html')).toHaveAttribute('dir', 'ltr');
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('dir', 'ltr');
+  });
+
+  test('keeps the language switch on a phone', async ({ page }) => {
+    await page.setViewportSize({ width: 407, height: 904 });
+    await page.goto('/');
+    const toggle = page.getByRole('button', { name: 'تغییر به انگلیسی' });
+    await expect(toggle).toBeVisible();
+    // The sentence gives way to the other language's own name.
+    await expect(toggle.locator('.locale-toggle-short')).toHaveText('EN');
+    await expect(toggle.locator('.locale-toggle-full')).toBeHidden();
+    await toggle.click();
+    await expect(page.locator('html')).toHaveAttribute('dir', 'ltr');
+    await expect(
+      page.getByRole('button', { name: 'Switch to Persian' }).locator('.locale-toggle-short'),
+    ).toHaveText('فا');
+  });
+});
+
 test('shelves view features a book and shelves each category', async ({ page }) => {
   await page.goto('/');
   await page.locator('input[type="file"]').setInputFiles([fixture, englishFixture]);
@@ -2309,8 +2392,9 @@ test('imports a folder tree as nested groups with a summary', async ({ page }) =
   const pdf = [...readFileSync(fileURLToPath(new URL('./fixtures/book.pdf', import.meta.url)))];
   await page.goto('/');
 
-  // Desktop Import is a menu now.
-  await page.getByRole('button', { name: 'Import books' }).click();
+  // Desktop Import is a menu now (scoped to the topbar; the empty library's
+  // onboarding panel has a same-named button that opens the file picker).
+  await page.locator('.topbar').getByRole('button', { name: 'Import books' }).click();
   await page.getByRole('menuitem', { name: 'Import a folder…' }).click();
 
   // The same hidden input is in directory mode; feed it a synthetic tree
@@ -2378,7 +2462,7 @@ test('downloads every pending link in a group as one queue', async ({ page }) =>
   await page.goto('/');
 
   for (const url of ['https://queue.test/persian.epub', 'https://queue.test/english.epub']) {
-    await page.getByRole('button', { name: 'Add from URL' }).click();
+    await page.locator('.topbar').getByRole('button', { name: 'Add from URL' }).click();
     const dialog = page.getByRole('dialog', { name: 'Add from URL' });
     await dialog.getByLabel('Book URL').fill(url);
     await dialog.getByText('Keep only the link; the file downloads when you open it').click();

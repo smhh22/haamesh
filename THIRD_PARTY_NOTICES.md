@@ -8,16 +8,20 @@ the application and remain under their own licenses.
 - **Vazirmatn** — SIL Open Font License 1.1.
   <https://github.com/rastikerdar/vazirmatn>
 
-Vazirmatn is installed from the `@fontsource` package. The full license text
-ships with the package; keep it with any redistributed build.
+- **Noto Naskh Arabic** — SIL Open Font License 1.1.
+  <https://fonts.google.com/noto/specimen/Noto+Naskh+Arabic>
+- **Literata** — SIL Open Font License 1.1.
+  <https://github.com/googlefonts/literata>
 
-Noto Naskh Arabic is not bundled. XB Niloofar is not bundled either; it is only
-available through user font import, and only if the user has a valid license for
-it.
+The three families ship in `apps/reader/public/fonts` with their license texts
+(`OFL.txt` for Vazirmatn, `OFL-NotoNaskhArabic.txt`, `OFL-Literata.txt`); keep
+those files with any redistributed build. No other font is bundled; XB Niloofar
+is not distributed with Hāmesh.
 
-## Planned dependencies
+## Reader engine
 
-- **foliate-js** — MIT. Will be pinned and wrapped by `packages/engine`.
+- **foliate-js** — MIT. Pinned as a submodule under `vendor/foliate-js` and
+  wrapped by `packages/engine`; its vendored pdf.js build is Apache-2.0.
 
 ## Server binary (`hamesh-server`)
 

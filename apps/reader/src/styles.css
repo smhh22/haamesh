@@ -93,6 +93,10 @@ h1 {
   padding-inline: var(--hamesh-space-4);
 }
 
+.locale-toggle-short {
+  display: none;
+}
+
 .locale-toggle:hover {
   border-color: var(--hamesh-color-accent);
 }
@@ -255,6 +259,36 @@ button.import-button {
 .empty-title {
   margin: 0;
   font-size: 1.05rem;
+}
+
+.onboarding {
+  display: grid;
+  gap: var(--hamesh-space-4);
+  justify-items: center;
+  max-inline-size: 36rem;
+  margin-inline: auto;
+  border: 1px dashed var(--hamesh-color-border);
+  border-radius: var(--hamesh-radius);
+  padding-block: var(--hamesh-space-6);
+  padding-inline: var(--hamesh-space-4);
+  text-align: center;
+}
+
+.onboarding h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.onboarding-lead {
+  margin: 0;
+  max-inline-size: 32rem;
+}
+
+.onboarding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hamesh-space-2);
+  justify-content: center;
 }
 
 .book-grid {
@@ -3152,9 +3186,28 @@ body:has(.player-bar) .shell {
     margin: 0;
   }
 
-  .topbar-sub,
-  .topbar .locale-toggle {
+  .topbar-sub {
     display: none;
+  }
+
+  /* The language switch stays reachable on phones: a Persian reader must be
+     able to find Persian without opening Settings. The sentence-long label
+     gives way to the other language's own name, inside a full thumb target. */
+  .topbar .locale-toggle {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 2.75rem;
+    padding-block: var(--hamesh-space-1);
+    padding-inline: var(--hamesh-space-3);
+    font-size: 0.9rem;
+  }
+
+  .topbar .locale-toggle-full {
+    display: none;
+  }
+
+  .topbar .locale-toggle-short {
+    display: inline;
   }
 
   /* Link import is a first-class phone action (link-only courses); the
@@ -3801,6 +3854,16 @@ body:has(.player-bar) .shell {
   inline-size: 1.875rem;
   block-size: 1.875rem;
   border-radius: 999px;
+}
+
+/* An empty library carries the first run: nothing to filter, sort, or lay
+   out, so those controls wait for the first book. The sync button stays —
+   an empty library with storage configured is exactly when it is wanted.
+   (Kept after the base rules so the cascade reads in ascending specificity.) */
+.library-toolbar.is-empty .chip-rail,
+.library-toolbar.is-empty .sort-control,
+.library-toolbar.is-empty .view-switcher {
+  display: none;
 }
 
 .toolbar-button {

@@ -39,6 +39,20 @@
     ],
     "fileAssociations": [
       {
+        "ext": ["epub"],
+        "name": "EPUB book",
+        "description": "EPUB book",
+        "role": "Viewer",
+        "mimeType": "application/epub+zip"
+      },
+      {
+        "ext": ["pdf"],
+        "name": "PDF document",
+        "description": "PDF document",
+        "role": "Viewer",
+        "mimeType": "application/pdf"
+      },
+      {
         "ext": ["epub", "pdf"],
         "name": "Book",
         "description": "EPUB or PDF book",

@@ -118,7 +118,7 @@ const directionFor = (locale: Locale): Direction => (locale === 'fa' ? 'rtl' : '
 /** Link-import failures surface through the library error line. */
 const linkErrorCode = (
   code: LinkImportError['code'],
-): 'URL_INVALID' | 'UNSUPPORTED_FORMAT' | 'LINK_TOO_LARGE' | 'DOWNLOAD_FAILED' => {
+): 'URL_INVALID' | 'UNSUPPORTED_FORMAT' | 'LINK_TOO_LARGE' | 'LINK_FAILED' => {
   switch (code) {
     case 'URL_INVALID':
       return 'URL_INVALID';
@@ -127,7 +127,9 @@ const linkErrorCode = (
     case 'TOO_LARGE':
       return 'LINK_TOO_LARGE';
     default:
-      return 'DOWNLOAD_FAILED';
+      // A link that could not be fetched says so; the sync-storage copy
+      // sent readers looking in the wrong place.
+      return 'LINK_FAILED';
   }
 };
 
@@ -178,6 +180,7 @@ export const App = () => {
     | 'URL_TOO_LARGE'
     | 'DOWNLOAD_FAILED'
     | 'LINK_TOO_LARGE'
+    | 'LINK_FAILED'
     | 'ALREADY_IN_LIBRARY'
     | null
   >(null);
@@ -1592,8 +1595,21 @@ export const App = () => {
               disabled={isImporting}
               onChange={handleInputChange}
             />
-            <button type="button" className="ghost-button locale-toggle" onClick={toggleLocale}>
-              {t('app.switch')}
+            <button
+              type="button"
+              className="ghost-button locale-toggle"
+              onClick={toggleLocale}
+              aria-label={t('app.switch')}
+              title={t('app.switch')}
+            >
+              <span className="locale-toggle-full" aria-hidden="true">
+                {t('app.switch')}
+              </span>
+              {/* Phones have no room for the sentence; the other language's
+                  own name is the universal label for a language switch. */}
+              <span className="locale-toggle-short" aria-hidden="true">
+                {locale === 'en' ? 'فا' : 'EN'}
+              </span>
             </button>
             <button
               type="button"
@@ -1732,7 +1748,9 @@ export const App = () => {
             </p>
           ) : null}
 
-          <div className="library-toolbar">
+          {/* Status, sort, and layout controls mean nothing on an empty
+              library; the onboarding panel below carries the first run. */}
+          <div className={books.length === 0 ? 'library-toolbar is-empty' : 'library-toolbar'}>
             <div className="chip-rail">
               <fieldset className="filter-chips" aria-label={t('library.filters')}>
                 {(
@@ -2003,10 +2021,40 @@ export const App = () => {
           ) : null}
 
           {books.length === 0 ? (
-            <div className="empty">
-              <p className="empty-title">{t('library.empty')}</p>
+            <section className="onboarding" aria-labelledby="onboarding-title">
+              <h2 id="onboarding-title">{t('library.welcomeTitle')}</h2>
+              <p className="onboarding-lead">{t('library.welcomeLead')}</p>
+              <div className="onboarding-actions">
+                <button
+                  type="button"
+                  className="reader-action is-primary"
+                  disabled={isImporting}
+                  onClick={openFilePicker}
+                >
+                  {t('library.import')}
+                </button>
+                {!isPhone ? (
+                  <button
+                    type="button"
+                    className="reader-action"
+                    disabled={isImporting}
+                    onClick={openFolderPicker}
+                  >
+                    {t('library.importFolder')}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="reader-action"
+                  disabled={isImporting}
+                  onClick={() => setUrlImportOpen(true)}
+                >
+                  {t('library.addFromUrl')}
+                </button>
+              </div>
+              <p className="hint">{t('library.welcomeFormats')}</p>
               <p className="hint">{t('library.drop')}</p>
-            </div>
+            </section>
           ) : (
             <div className="library-body">
               {viewMode === 'list' ? (

@@ -36,7 +36,9 @@ const formatTime = (seconds: number, locale: string): string => {
   const minutes = Math.floor(total / 60);
   const rest = total % 60;
   const digits = new Intl.NumberFormat(locale === 'fa' ? 'fa-IR' : 'en-US');
-  return `${digits.format(minutes)}:${digits.format(rest).padStart(2, '0')}`;
+  // Format the two seconds digits separately so the leading zero is a digit
+  // in the active locale too (Persian readers would otherwise see 0۷).
+  return `${digits.format(minutes)}:${digits.format(Math.floor(rest / 10))}${digits.format(rest % 10)}`;
 };
 
 /**

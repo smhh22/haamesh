@@ -22,7 +22,11 @@ describe('App', () => {
     expect(document.documentElement.lang).toBe('en');
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Hāmesh');
     expect(screen.getByRole('heading', { level: 2, name: 'Library' })).toHaveTextContent('Library');
-    expect(screen.getByText(/no books yet/i)).toBeInTheDocument();
+    // An empty library shows the onboarding panel, not a bare "no books" note.
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Your library starts here' }),
+    ).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Import books' })).toBeVisible();
 
     fireEvent.click(screen.getByRole('button', { name: /switch to persian/i }));
 
@@ -34,6 +38,9 @@ describe('App', () => {
     expect(screen.getByRole('heading', { level: 2, name: 'کتابخانه' })).toHaveTextContent(
       'کتابخانه',
     );
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'کتابخانه‌ات از اینجا شروع می‌شود' }),
+    ).toBeVisible();
   });
 
   it('opens the reader for an imported book', async () => {

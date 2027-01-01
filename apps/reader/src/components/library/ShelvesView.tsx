@@ -131,6 +131,7 @@ const Shelf = ({
   books: BookRecord[];
   renderBook: (book: BookRecord) => ReactNode;
 }) => {
+  const { t } = useTranslation();
   const trackRef = useRef<HTMLDivElement>(null);
 
   const scroll = (direction: -1 | 1) => {
@@ -151,7 +152,7 @@ const Shelf = ({
         <div className="shelf-scroll">
           <button
             type="button"
-            aria-label="Scroll left"
+            aria-label={t('library.shelvesScrollBack')}
             onClick={() => scroll(-1)}
             className="icon-button"
           >
@@ -171,7 +172,7 @@ const Shelf = ({
           </button>
           <button
             type="button"
-            aria-label="Scroll right"
+            aria-label={t('library.shelvesScrollForward')}
             onClick={() => scroll(1)}
             className="icon-button"
           >

@@ -34,7 +34,8 @@ const epubCard = page.locator('.book-card', { hasText: 'نمونه کتاب' });
 await epubCard.getByRole('button', { name: 'Read' }).click();
 await page.locator('.reader-shell').waitFor({ timeout: 15_000 });
 await page.getByRole('button', { name: 'Settings' }).click();
-await page.getByRole('button', { name: 'Dark' }).click();
+// Exact: "Invert images in dark mode" also contains the word.
+await page.getByRole('button', { name: 'Dark', exact: true }).click();
 await page.keyboard.press('Escape');
 await page.waitForTimeout(700);
 await page.screenshot({ path: `${OUT_DIR}reader.png` });

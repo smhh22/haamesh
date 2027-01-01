@@ -22,7 +22,14 @@ interface SettingsDialogProps {
   onClose: () => void;
 }
 
-type SettingsSection = 'general' | 'shortcuts' | 'translation' | 'sync' | 'updates' | 'about';
+type SettingsSection =
+  | 'general'
+  | 'shortcuts'
+  | 'translation'
+  | 'sync'
+  | 'updates'
+  | 'advanced'
+  | 'about';
 
 const PDF_SPREADS: ReadonlyArray<PdfSpread> = ['auto', 'single', 'double'];
 
@@ -32,6 +39,7 @@ const SECTIONS: ReadonlyArray<{ id: SettingsSection; labelKey: string }> = [
   { id: 'translation', labelKey: 'settings.translation' },
   { id: 'sync', labelKey: 'sync.title' },
   { id: 'updates', labelKey: 'settings.updates' },
+  { id: 'advanced', labelKey: 'settings.advanced' },
   { id: 'about', labelKey: 'settings.about' },
 ];
 
@@ -44,49 +52,8 @@ const GeneralSection = () => {
   const pdfSpread = useReaderSettings((state) => state.pdfSpread);
   const setPdfSpread = useReaderSettings((state) => state.setPdfSpread);
 
-  // The app-level proxy backs every sync/translation connection that has no
-  // per-provider value; read at each request, so it applies without a restart
-  // (the updater's own client is separate and documented as not proxied).
-  const [proxyDraft, setProxyDraft] = useState(() => readAppProxy());
-  // Link downloads are capped by a device-local limit (ADR-0026); 0 means no
-  // cap. Kept as a draft so typing does not rewrite storage per keystroke.
-  const [linkCapDraft, setLinkCapDraft] = useState(() => String(readLinkSizeCapMb()));
-
   return (
     <>
-      <div className="setting-row is-field">
-        <label htmlFor="app-proxy">{t('settings.networkProxy')}</label>
-        <input
-          id="app-proxy"
-          className="text-input"
-          type="text"
-          dir="ltr"
-          value={proxyDraft}
-          placeholder="socks5h://host:port"
-          onChange={(event) => {
-            setProxyDraft(event.currentTarget.value);
-            saveAppProxy(event.currentTarget.value);
-          }}
-        />
-      </div>
-      <p className="hint">{t('settings.networkProxyHint')}</p>
-      <div className="setting-row is-field">
-        <label htmlFor="link-size-cap">{t('settings.linkSizeCap')}</label>
-        <input
-          id="link-size-cap"
-          className="text-input"
-          type="number"
-          min={0}
-          step={256}
-          value={linkCapDraft}
-          onChange={(event) => {
-            setLinkCapDraft(event.currentTarget.value);
-            const value = Number(event.currentTarget.value);
-            if (Number.isFinite(value) && value >= 0) saveLinkSizeCapMb(value);
-          }}
-        />
-      </div>
-      <p className="hint">{t('settings.linkSizeCapHint')}</p>
       <div className="setting-row">
         <span>{t('settings.theme')}</span>
         <div className="setting-controls">
@@ -130,6 +97,59 @@ const GeneralSection = () => {
         </div>
       </div>
       <p className="hint">{t('settings.pdfSpreadHint')}</p>
+    </>
+  );
+};
+
+/**
+ * Network path and download limits. Most readers never need these, so they
+ * sit in their own section below the everyday preferences.
+ */
+const AdvancedSection = () => {
+  const { t } = useTranslation();
+  // The app-level proxy backs every sync/translation connection that has no
+  // per-provider value; read at each request, so it applies without a restart
+  // (the updater's own client is separate and documented as not proxied).
+  const [proxyDraft, setProxyDraft] = useState(() => readAppProxy());
+  // Link downloads are capped by a device-local limit (ADR-0026); 0 means no
+  // cap. Kept as a draft so typing does not rewrite storage per keystroke.
+  const [linkCapDraft, setLinkCapDraft] = useState(() => String(readLinkSizeCapMb()));
+
+  return (
+    <>
+      <div className="setting-row is-field">
+        <label htmlFor="app-proxy">{t('settings.networkProxy')}</label>
+        <input
+          id="app-proxy"
+          className="text-input"
+          type="text"
+          dir="ltr"
+          value={proxyDraft}
+          placeholder="socks5h://host:port"
+          onChange={(event) => {
+            setProxyDraft(event.currentTarget.value);
+            saveAppProxy(event.currentTarget.value);
+          }}
+        />
+      </div>
+      <p className="hint">{t('settings.networkProxyHint')}</p>
+      <div className="setting-row is-field">
+        <label htmlFor="link-size-cap">{t('settings.linkSizeCap')}</label>
+        <input
+          id="link-size-cap"
+          className="text-input"
+          type="number"
+          min={0}
+          step={256}
+          value={linkCapDraft}
+          onChange={(event) => {
+            setLinkCapDraft(event.currentTarget.value);
+            const value = Number(event.currentTarget.value);
+            if (Number.isFinite(value) && value >= 0) saveLinkSizeCapMb(value);
+          }}
+        />
+      </div>
+      <p className="hint">{t('settings.linkSizeCapHint')}</p>
     </>
   );
 };
@@ -320,8 +340,10 @@ export const SettingsDialog = ({ open, onClose }: SettingsDialogProps) => {
             /
           </span>
           <h2>{t('settings.title')}</h2>
+          {/* The library's own settings page: "Back to reading" promised a book
+              underneath that is not there. */}
           <button type="button" className="settings-close" onClick={onClose}>
-            {t('settings.backToReading')}
+            {t('settings.close')}
           </button>
         </header>
 
@@ -352,6 +374,7 @@ export const SettingsDialog = ({ open, onClose }: SettingsDialogProps) => {
             {active === 'translation' ? <TranslationSettings /> : null}
             {active === 'sync' ? <SyncSettings showHeading={false} showLede={false} /> : null}
             {active === 'updates' ? <UpdatesSection /> : null}
+            {active === 'advanced' ? <AdvancedSection /> : null}
             {active === 'about' ? <AboutSection /> : null}
           </section>
         </div>

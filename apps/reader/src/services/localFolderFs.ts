@@ -5,13 +5,14 @@
  */
 import type { FolderFs } from '@hamesh/sync';
 import { isTauriRuntime } from './dataStore';
+import { platformCaps } from './platformCaps';
 
 const invokeFs = async <T>(command: string, args: Record<string, unknown>): Promise<T> => {
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<T>(command, args);
 };
 
-export const isLocalFolderAvailable = (): boolean => isTauriRuntime();
+export const isLocalFolderAvailable = (): boolean => platformCaps().desktopSync;
 
 /** Native folder picker; stores the chosen root in the Rust side. */
 /**

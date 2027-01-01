@@ -21,6 +21,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { type BookOrganization, BookOrganizationDialog } from './components/BookOrganizationDialog';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { BookStatusActionsContext } from './components/library/BookActionsMenu';
 import { BookCard } from './components/library/BookCard';
 import { BookPickGroupDialog } from './components/library/BookPickGroupDialog';
 import { BookRow } from './components/library/BookRow';
@@ -101,6 +102,7 @@ import {
   pendingBookRecord,
   probeLink,
 } from './services/linkImport';
+import { bookStatus, markBookStatus, statusForProgress } from './services/readingStatus';
 import {
   downloadBook,
   isProviderConfigured,
@@ -459,6 +461,8 @@ export const App = () => {
   );
   useBackGuard(Boolean(readerSession), () => setReaderSession(null));
 
+  /** Row/card menus set a book's status through this, so no callback threads through every list. */
+  const statusActions = useMemo(() => ({ markStatus: markBookStatus }), []);
   const statusCounts = useMemo(() => {
     const counts: Record<ReadingStatus | 'all', number> = {
       all: books.length,
@@ -1430,12 +1434,14 @@ export const App = () => {
           initialLocation={start?.locator?.kind === 'cfi' ? start.locator.cfi : null}
           initialPage={start?.locator?.kind === 'page' ? start.locator.page : null}
           initialFraction={start?.fraction ?? 0}
-          onProgress={({ locator, fraction }) => {
+          onProgress={({ locator, fraction, atEnd }) => {
             const state = {
               bookId: readerSession.book.id,
               locator,
               fraction,
-              status: 'reading' as const,
+              // Reaching the last page finishes the book (R3); a finished
+              // book stays finished until it is marked reading again.
+              status: statusForProgress(fraction, bookStatus(readerSession.book.id), atEnd),
               updatedAt: Date.now(),
             };
             saveReadingState(state);
@@ -1456,90 +1462,63 @@ export const App = () => {
   }
 
   return (
-    <DirectionProvider dir={direction}>
-      <main className="shell">
-        <UpdateBanner />
-        {audioSession ? (
-          <PlayerBar
-            book={audioSession.book}
-            file={audioSession.file}
-            onClose={() => setAudioSession(null)}
-          />
-        ) : null}
-        <header className="topbar">
-          <div className="topbar-brand">
-            <h1 className="topbar-title">{t('app.title')}</h1>
-            <span className="topbar-sub">{t('app.eyebrow')}</span>
-          </div>
-
-          <search className="topbar-search">
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.7"
-              strokeLinecap="round"
-              aria-hidden="true"
-            >
-              <circle cx="11" cy="11" r="7" />
-              <path d="m20 20-3.5-3.5" />
-            </svg>
-            <input
-              ref={searchRef}
-              type="search"
-              className="search-input"
-              placeholder={
-                openGroup
-                  ? t('library.searchInGroup', { name: openGroup.name })
-                  : t('library.search')
-              }
-              aria-label={t('library.search')}
-              value={query}
-              onChange={(event) => setQuery(event.currentTarget.value)}
+    <BookStatusActionsContext.Provider value={statusActions}>
+      <DirectionProvider dir={direction}>
+        <main className="shell">
+          <UpdateBanner />
+          {audioSession ? (
+            <PlayerBar
+              book={audioSession.book}
+              file={audioSession.file}
+              onClose={() => setAudioSession(null)}
             />
-          </search>
+          ) : null}
+          <header className="topbar">
+            <div className="topbar-brand">
+              <h1 className="topbar-title">{t('app.title')}</h1>
+              <span className="topbar-sub">{t('app.eyebrow')}</span>
+            </div>
 
-          <div className="topbar-actions">
-            <button
-              type="button"
-              className="ghost-button is-url"
-              aria-label={t('library.addFromUrl')}
-              onClick={() => setUrlImportOpen(true)}
-              disabled={isImporting}
-            >
-              {/* Phone: icon-only (the label is hidden below 48rem). */}
+            <search className="topbar-search">
               <svg
-                className="url-icon"
                 width="16"
                 height="16"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="1.8"
+                strokeWidth="1.7"
                 strokeLinecap="round"
-                strokeLinejoin="round"
                 aria-hidden="true"
               >
-                <path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1" />
-                <path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1" />
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.5-3.5" />
               </svg>
-              <span className="url-label">{t('library.addFromUrl')}</span>
-            </button>
-            <div className="import-wrap" ref={importMenuRef}>
+              <input
+                ref={searchRef}
+                type="search"
+                className="search-input"
+                placeholder={
+                  openGroup
+                    ? t('library.searchInGroup', { name: openGroup.name })
+                    : t('library.search')
+                }
+                aria-label={t('library.search')}
+                value={query}
+                onChange={(event) => setQuery(event.currentTarget.value)}
+              />
+            </search>
+
+            <div className="topbar-actions">
               <button
                 type="button"
-                className={isImporting ? 'import-button is-busy' : 'import-button'}
-                aria-haspopup={isPhone ? undefined : 'menu'}
-                aria-expanded={isPhone ? undefined : importMenuOpen}
+                className="ghost-button is-url"
+                aria-label={t('library.addFromUrl')}
+                onClick={() => setUrlImportOpen(true)}
                 disabled={isImporting}
-                onClick={() => {
-                  if (isPhone) openFilePicker();
-                  else setImportMenuOpen((open) => !open);
-                }}
               >
+                {/* Phone: icon-only (the label is hidden below 48rem). */}
                 <svg
+                  className="url-icon"
                   width="16"
                   height="16"
                   viewBox="0 0 24 24"
@@ -1547,294 +1526,373 @@ export const App = () => {
                   stroke="currentColor"
                   strokeWidth="1.8"
                   strokeLinecap="round"
+                  strokeLinejoin="round"
                   aria-hidden="true"
                 >
-                  <path d="M12 5v14M5 12h14" />
+                  <path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1" />
+                  <path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1" />
                 </svg>
-                <span className="import-label">
-                  {isImporting ? t('library.importing') : t('library.import')}
-                </span>
-                <span className="import-label-short">
-                  {isImporting ? t('library.importing') : t('library.importShort')}
-                </span>
+                <span className="url-label">{t('library.addFromUrl')}</span>
               </button>
-              {!isPhone && importMenuOpen ? (
-                <div className="book-menu import-menu" role="menu" aria-label={t('library.import')}>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setImportMenuOpen(false);
-                      openFilePicker();
-                    }}
+              <div className="import-wrap" ref={importMenuRef}>
+                <button
+                  type="button"
+                  className={isImporting ? 'import-button is-busy' : 'import-button'}
+                  aria-haspopup={isPhone ? undefined : 'menu'}
+                  aria-expanded={isPhone ? undefined : importMenuOpen}
+                  disabled={isImporting}
+                  onClick={() => {
+                    if (isPhone) openFilePicker();
+                    else setImportMenuOpen((open) => !open);
+                  }}
+                >
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    aria-hidden="true"
                   >
-                    {t('library.importFiles')}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setImportMenuOpen(false);
-                      openFolderPicker();
-                    }}
+                    <path d="M12 5v14M5 12h14" />
+                  </svg>
+                  <span className="import-label">
+                    {isImporting ? t('library.importing') : t('library.import')}
+                  </span>
+                  <span className="import-label-short">
+                    {isImporting ? t('library.importing') : t('library.importShort')}
+                  </span>
+                </button>
+                {!isPhone && importMenuOpen ? (
+                  <div
+                    className="book-menu import-menu"
+                    role="menu"
+                    aria-label={t('library.import')}
                   >
-                    {t('library.importFolder')}
-                  </button>
-                </div>
-              ) : null}
-            </div>
-            <input
-              ref={fileInputRef}
-              className="visually-hidden"
-              type="file"
-              accept=".epub,.pdf,.md,.markdown,.mp3,.m4b,.m4a,.flac,.ogg,.opus,.mp4,.mkv,.webm,application/epub+zip,application/pdf,text/markdown,audio/*,video/*"
-              multiple
-              disabled={isImporting}
-              onChange={handleInputChange}
-            />
-            <button type="button" className="ghost-button locale-toggle" onClick={toggleLocale}>
-              {t('app.switch')}
-            </button>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label={t('settings.title')}
-              title={t('settings.title')}
-              onClick={() => setSettingsOpen(true)}
-            >
-              <svg
-                width="17"
-                height="17"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.7"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="12" cy="12" r="3" />
-                <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.86a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9c.12.62.63 1.03 1.26 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51.97Z" />
-              </svg>
-            </button>
-          </div>
-        </header>
-
-        <section
-          className={[
-            'library',
-            isDragging ? 'is-dragging' : '',
-            viewMode === 'list' ? 'is-list' : '',
-            viewMode === 'shelves' ? 'is-shelves' : '',
-          ]
-            .filter(Boolean)
-            .join(' ')}
-          aria-labelledby="library-heading"
-          aria-busy={isImporting}
-          onDragOver={handleDragOver}
-          onDragLeave={() => setIsDragging(false)}
-          onDrop={handleDrop}
-        >
-          <h2 id="library-heading" className="visually-hidden">
-            {t('library.heading')}
-          </h2>
-
-          {linkQueue ? (
-            <div className="update-banner folder-import-banner" role="status">
-              <span>
-                {t('library.linkQueueProgress', {
-                  done: numberFormat.format(linkQueue.done),
-                  total: numberFormat.format(linkQueue.total),
-                  name: linkQueue.name,
-                })}
-                {linkQueue.fraction !== null
-                  ? ` · ${t('library.percent', {
-                      percent: numberFormat.format(Math.round(linkQueue.fraction * 100)),
-                    })}`
-                  : ''}
-              </span>
-              <button type="button" className="reader-action" onClick={stopLinkQueue}>
-                {t('reader.cancel')}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setImportMenuOpen(false);
+                        openFilePicker();
+                      }}
+                    >
+                      {t('library.importFiles')}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setImportMenuOpen(false);
+                        openFolderPicker();
+                      }}
+                    >
+                      {t('library.importFolder')}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+              <input
+                ref={fileInputRef}
+                className="visually-hidden"
+                type="file"
+                accept=".epub,.pdf,.md,.markdown,.mp3,.m4b,.m4a,.flac,.ogg,.opus,.mp4,.mkv,.webm,application/epub+zip,application/pdf,text/markdown,audio/*,video/*"
+                multiple
+                disabled={isImporting}
+                onChange={handleInputChange}
+              />
+              <button type="button" className="ghost-button locale-toggle" onClick={toggleLocale}>
+                {t('app.switch')}
               </button>
-            </div>
-          ) : null}
-          {queueNotice ? (
-            <div className="update-banner folder-import-banner" role="status">
-              <span>
-                {t('library.linkQueueDone', {
-                  count: queueNotice.downloaded,
-                  total: numberFormat.format(queueNotice.downloaded),
-                })}
-                {queueNotice.failed > 0
-                  ? ` · ${t('library.linkQueueFailed', {
-                      count: queueNotice.failed,
-                      total: numberFormat.format(queueNotice.failed),
-                    })}`
-                  : ''}
-                {queueNotice.cancelled ? ` · ${t('library.linkQueueCancelled')}` : ''}
-              </span>
-              <button type="button" className="reader-action" onClick={() => setQueueNotice(null)}>
-                {t('reader.close')}
-              </button>
-            </div>
-          ) : null}
-          {folderProgress ? (
-            <div className="update-banner folder-import-banner" role="status">
-              <span>
-                {t('library.folderImportProgress', {
-                  done: numberFormat.format(folderProgress.done),
-                  total: numberFormat.format(folderProgress.total),
-                  name: folderProgress.name,
-                })}
-              </span>
               <button
                 type="button"
-                className="reader-action"
-                onClick={() => {
-                  folderCancelRef.current = true;
-                }}
+                className="icon-button"
+                aria-label={t('settings.title')}
+                title={t('settings.title')}
+                onClick={() => setSettingsOpen(true)}
               >
-                {t('reader.cancel')}
-              </button>
-            </div>
-          ) : null}
-          {folderNotice ? (
-            <div className="update-banner folder-import-banner" role="status">
-              <span>
-                {t('library.folderImportImported', {
-                  count: folderNotice.imported,
-                  total: numberFormat.format(folderNotice.imported),
-                })}
-                {folderNotice.skipped > 0
-                  ? ` · ${t('library.folderImportSkipped', {
-                      count: folderNotice.skipped,
-                      total: numberFormat.format(folderNotice.skipped),
-                    })}`
-                  : ''}
-                {folderNotice.failed > 0
-                  ? ` · ${t('library.folderImportFailed', {
-                      count: folderNotice.failed,
-                      total: numberFormat.format(folderNotice.failed),
-                    })}`
-                  : ''}
-                {folderNotice.cancelled ? ` · ${t('library.folderImportCancelled')}` : ''}
-              </span>
-              <button type="button" className="reader-action" onClick={() => setFolderNotice(null)}>
-                {t('reader.close')}
-              </button>
-            </div>
-          ) : null}
-          {folderErrorCode ? (
-            <p className="error" role="alert">
-              {folderErrorCode === 'EMPTY'
-                ? t('library.errors.FOLDER_EMPTY')
-                : t('library.errors.FOLDER_TOO_MANY')}
-            </p>
-          ) : null}
-
-          <div className="library-toolbar">
-            <div className="chip-rail">
-              <fieldset className="filter-chips" aria-label={t('library.filters')}>
-                {(
-                  [
-                    ['all', 'library.statusAll', statusCounts.all],
-                    ['reading', 'library.statusReading', statusCounts.reading],
-                    ['finished', 'library.statusFinished', statusCounts.finished],
-                    ['unread', 'library.statusUnread', statusCounts.unread],
-                  ] as const
-                ).map(([value, key, count]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    className={
-                      statusFilter === value ? 'chip chip-status is-selected' : 'chip chip-status'
-                    }
-                    aria-pressed={statusFilter === value}
-                    onClick={() => setStatusFilter(value)}
-                  >
-                    {t(key)}
-                    <span className="chip-count">{numberFormat.format(count)}</span>
-                  </button>
-                ))}
-                <span className="chip-divider" aria-hidden="true" />
-
-                {(
-                  [
-                    ['epub', 'EPUB'],
-                    ['pdf', 'PDF'],
-                    ['audio', 'library.audio'],
-                    ['video', 'library.video'],
-                  ] as const
-                )
-                  .filter(([value]) => (formatCounts.get(value) ?? 0) > 0)
-                  .map(([value, label]) => (
-                    <button
-                      key={value}
-                      type="button"
-                      className={formatFilter === value ? 'chip is-selected' : 'chip'}
-                      aria-pressed={formatFilter === value}
-                      onClick={() => setFormatFilter(formatFilter === value ? 'all' : value)}
-                    >
-                      {label.startsWith('library.') ? t(label) : label}
-                    </button>
-                  ))}
-              </fieldset>
-              <span className="chip-rail-fade" aria-hidden="true" />
-            </div>
-
-            <div className="toolbar-end">
-              <span className="sort-control">
-                <select
-                  className="sort-select"
-                  aria-label={t('library.sort')}
-                  value={sort}
-                  onChange={(event) => setSort(event.currentTarget.value as BookSort)}
-                >
-                  <option value="recent">{t('library.sortRecent')}</option>
-                  <option value="title">{t('library.sortTitle')}</option>
-                  <option value="author">{t('library.sortAuthor')}</option>
-                </select>
                 <svg
-                  width="12"
-                  height="12"
+                  width="17"
+                  height="17"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2"
+                  strokeWidth="1.7"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   aria-hidden="true"
                 >
-                  <path d="m6 9 6 6 6-6" />
+                  <circle cx="12" cy="12" r="3" />
+                  <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.86a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9c.12.62.63 1.03 1.26 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51.97Z" />
                 </svg>
-              </span>
-              <fieldset className="view-switcher" aria-label={t('library.viewMode')}>
-                {(['grid', 'list', 'shelves'] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    className={viewMode === mode ? 'is-selected' : undefined}
-                    aria-pressed={viewMode === mode}
-                    aria-label={t(`library.${mode}View`)}
-                    title={t(`library.${mode}View`)}
-                    onClick={() => setViewMode(mode)}
-                  >
-                    {mode === 'grid' ? (
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.7"
-                        aria-hidden="true"
+              </button>
+            </div>
+          </header>
+
+          <section
+            className={[
+              'library',
+              isDragging ? 'is-dragging' : '',
+              viewMode === 'list' ? 'is-list' : '',
+              viewMode === 'shelves' ? 'is-shelves' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+            aria-labelledby="library-heading"
+            aria-busy={isImporting}
+            onDragOver={handleDragOver}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={handleDrop}
+          >
+            <h2 id="library-heading" className="visually-hidden">
+              {t('library.heading')}
+            </h2>
+
+            {linkQueue ? (
+              <div className="update-banner folder-import-banner" role="status">
+                <span>
+                  {t('library.linkQueueProgress', {
+                    done: numberFormat.format(linkQueue.done),
+                    total: numberFormat.format(linkQueue.total),
+                    name: linkQueue.name,
+                  })}
+                  {linkQueue.fraction !== null
+                    ? ` · ${t('library.percent', {
+                        percent: numberFormat.format(Math.round(linkQueue.fraction * 100)),
+                      })}`
+                    : ''}
+                </span>
+                <button type="button" className="reader-action" onClick={stopLinkQueue}>
+                  {t('reader.cancel')}
+                </button>
+              </div>
+            ) : null}
+            {queueNotice ? (
+              <div className="update-banner folder-import-banner" role="status">
+                <span>
+                  {t('library.linkQueueDone', {
+                    count: queueNotice.downloaded,
+                    total: numberFormat.format(queueNotice.downloaded),
+                  })}
+                  {queueNotice.failed > 0
+                    ? ` · ${t('library.linkQueueFailed', {
+                        count: queueNotice.failed,
+                        total: numberFormat.format(queueNotice.failed),
+                      })}`
+                    : ''}
+                  {queueNotice.cancelled ? ` · ${t('library.linkQueueCancelled')}` : ''}
+                </span>
+                <button
+                  type="button"
+                  className="reader-action"
+                  onClick={() => setQueueNotice(null)}
+                >
+                  {t('reader.close')}
+                </button>
+              </div>
+            ) : null}
+            {folderProgress ? (
+              <div className="update-banner folder-import-banner" role="status">
+                <span>
+                  {t('library.folderImportProgress', {
+                    done: numberFormat.format(folderProgress.done),
+                    total: numberFormat.format(folderProgress.total),
+                    name: folderProgress.name,
+                  })}
+                </span>
+                <button
+                  type="button"
+                  className="reader-action"
+                  onClick={() => {
+                    folderCancelRef.current = true;
+                  }}
+                >
+                  {t('reader.cancel')}
+                </button>
+              </div>
+            ) : null}
+            {folderNotice ? (
+              <div className="update-banner folder-import-banner" role="status">
+                <span>
+                  {t('library.folderImportImported', {
+                    count: folderNotice.imported,
+                    total: numberFormat.format(folderNotice.imported),
+                  })}
+                  {folderNotice.skipped > 0
+                    ? ` · ${t('library.folderImportSkipped', {
+                        count: folderNotice.skipped,
+                        total: numberFormat.format(folderNotice.skipped),
+                      })}`
+                    : ''}
+                  {folderNotice.failed > 0
+                    ? ` · ${t('library.folderImportFailed', {
+                        count: folderNotice.failed,
+                        total: numberFormat.format(folderNotice.failed),
+                      })}`
+                    : ''}
+                  {folderNotice.cancelled ? ` · ${t('library.folderImportCancelled')}` : ''}
+                </span>
+                <button
+                  type="button"
+                  className="reader-action"
+                  onClick={() => setFolderNotice(null)}
+                >
+                  {t('reader.close')}
+                </button>
+              </div>
+            ) : null}
+            {folderErrorCode ? (
+              <p className="error" role="alert">
+                {folderErrorCode === 'EMPTY'
+                  ? t('library.errors.FOLDER_EMPTY')
+                  : t('library.errors.FOLDER_TOO_MANY')}
+              </p>
+            ) : null}
+
+            <div className="library-toolbar">
+              <div className="chip-rail">
+                <fieldset className="filter-chips" aria-label={t('library.filters')}>
+                  {(
+                    [
+                      ['all', 'library.statusAll', statusCounts.all],
+                      ['reading', 'library.statusReading', statusCounts.reading],
+                      ['finished', 'library.statusFinished', statusCounts.finished],
+                      ['unread', 'library.statusUnread', statusCounts.unread],
+                    ] as const
+                  ).map(([value, key, count]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      className={
+                        statusFilter === value ? 'chip chip-status is-selected' : 'chip chip-status'
+                      }
+                      aria-pressed={statusFilter === value}
+                      onClick={() => setStatusFilter(value)}
+                    >
+                      {t(key)}
+                      <span className="chip-count">{numberFormat.format(count)}</span>
+                    </button>
+                  ))}
+                  <span className="chip-divider" aria-hidden="true" />
+
+                  {(
+                    [
+                      ['epub', 'EPUB'],
+                      ['pdf', 'PDF'],
+                      ['audio', 'library.audio'],
+                      ['video', 'library.video'],
+                    ] as const
+                  )
+                    .filter(([value]) => (formatCounts.get(value) ?? 0) > 0)
+                    .map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        className={formatFilter === value ? 'chip is-selected' : 'chip'}
+                        aria-pressed={formatFilter === value}
+                        onClick={() => setFormatFilter(formatFilter === value ? 'all' : value)}
                       >
-                        <rect x="4" y="4" width="6.5" height="6.5" rx="1" />
-                        <rect x="13.5" y="4" width="6.5" height="6.5" rx="1" />
-                        <rect x="4" y="13.5" width="6.5" height="6.5" rx="1" />
-                        <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1" />
-                      </svg>
-                    ) : mode === 'list' ? (
+                        {label.startsWith('library.') ? t(label) : label}
+                      </button>
+                    ))}
+                </fieldset>
+                <span className="chip-rail-fade" aria-hidden="true" />
+              </div>
+
+              <div className="toolbar-end">
+                <span className="sort-control">
+                  <select
+                    className="sort-select"
+                    aria-label={t('library.sort')}
+                    value={sort}
+                    onChange={(event) => setSort(event.currentTarget.value as BookSort)}
+                  >
+                    <option value="recent">{t('library.sortRecent')}</option>
+                    <option value="title">{t('library.sortTitle')}</option>
+                    <option value="author">{t('library.sortAuthor')}</option>
+                  </select>
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                </span>
+                <fieldset className="view-switcher" aria-label={t('library.viewMode')}>
+                  {(['grid', 'list', 'shelves'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={viewMode === mode ? 'is-selected' : undefined}
+                      aria-pressed={viewMode === mode}
+                      aria-label={t(`library.${mode}View`)}
+                      title={t(`library.${mode}View`)}
+                      onClick={() => setViewMode(mode)}
+                    >
+                      {mode === 'grid' ? (
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.7"
+                          aria-hidden="true"
+                        >
+                          <rect x="4" y="4" width="6.5" height="6.5" rx="1" />
+                          <rect x="13.5" y="4" width="6.5" height="6.5" rx="1" />
+                          <rect x="4" y="13.5" width="6.5" height="6.5" rx="1" />
+                          <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1" />
+                        </svg>
+                      ) : mode === 'list' ? (
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M4 6h16M4 12h16M4 18h16" />
+                        </svg>
+                      ) : (
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.7"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M4 6h4M11 6h9M4 12h4M11 12h9M4 18h16" />
+                        </svg>
+                      )}
+                    </button>
+                  ))}
+                </fieldset>
+                {hasCategories && !openGroupId ? (
+                  <div className="category-bulk-actions">
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label={t('library.expandAll')}
+                      title={t('library.expandAll')}
+                      onClick={() => setCollapsedGroups([])}
+                    >
                       <svg
                         width="16"
                         height="16"
@@ -1843,606 +1901,582 @@ export const App = () => {
                         stroke="currentColor"
                         strokeWidth="1.8"
                         strokeLinecap="round"
+                        strokeLinejoin="round"
                         aria-hidden="true"
                       >
-                        <path d="M4 6h16M4 12h16M4 18h16" />
+                        <path d="M7 9l5-5 5 5" />
+                        <path d="M7 15l5 5 5-5" />
                       </svg>
-                    ) : (
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label={t('library.collapseAll')}
+                      title={t('library.collapseAll')}
+                      onClick={() => setCollapsedGroups(allGroupKeys)}
+                    >
                       <svg
                         width="16"
                         height="16"
                         viewBox="0 0 24 24"
                         fill="none"
                         stroke="currentColor"
-                        strokeWidth="1.7"
+                        strokeWidth="1.8"
                         strokeLinecap="round"
                         strokeLinejoin="round"
                         aria-hidden="true"
                       >
-                        <path d="M4 6h4M11 6h9M4 12h4M11 12h9M4 18h16" />
+                        <path d="M7 5l5 5 5-5" />
+                        <path d="M7 19l5-5 5 5" />
                       </svg>
-                    )}
-                  </button>
-                ))}
-              </fieldset>
-              {hasCategories && !openGroupId ? (
-                <div className="category-bulk-actions">
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label={t('library.expandAll')}
-                    title={t('library.expandAll')}
-                    onClick={() => setCollapsedGroups([])}
-                  >
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.8"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path d="M7 9l5-5 5 5" />
-                      <path d="M7 15l5 5 5-5" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label={t('library.collapseAll')}
-                    title={t('library.collapseAll')}
-                    onClick={() => setCollapsedGroups(allGroupKeys)}
-                  >
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.8"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path d="M7 5l5 5 5-5" />
-                      <path d="M7 19l5-5 5 5" />
-                    </svg>
-                  </button>
-                </div>
-              ) : null}
-              {books.length > 0 && !openGroupId ? (
-                <div className="create-actions">
-                  <button
-                    type="button"
-                    className="toolbar-button"
-                    onClick={() => setCategoryAction({ type: 'create', name: '' })}
-                  >
-                    {t('library.newCategory')}
-                  </button>
-                  <button
-                    type="button"
-                    className="toolbar-button"
-                    onClick={() => setGroupAction({ type: 'create', group: null, category: null })}
-                  >
-                    {t('library.newGroup')}
-                  </button>
-                </div>
-              ) : null}
-              {hasSyncProvider ? (
-                <button
-                  type="button"
-                  className={syncState === 'failed' ? 'view-toggle is-sync-failed' : 'view-toggle'}
-                  disabled={syncState === 'syncing'}
-                  onClick={() => void runLibrarySync()}
-                >
-                  {syncState === 'syncing'
-                    ? t('library.syncing')
-                    : syncState === 'done'
-                      ? t('library.syncDone')
-                      : syncState === 'failed'
-                        ? t('library.syncFailed')
-                        : t('library.syncNow')}
-                </button>
-              ) : null}
-            </div>
-          </div>
-
-          {books.length > 0 ? (
-            <div className="library-filters">
-              {tags.length > 0 ? (
-                <fieldset className="tag-filter" aria-label={t('library.tags')}>
-                  {tags.slice(0, 12).map((tag) => (
+                    </button>
+                  </div>
+                ) : null}
+                {books.length > 0 && !openGroupId ? (
+                  <div className="create-actions">
                     <button
-                      key={tag}
                       type="button"
-                      className={tagFilter.includes(tag) ? 'tag-chip is-selected' : 'tag-chip'}
-                      aria-pressed={tagFilter.includes(tag)}
+                      className="toolbar-button"
+                      onClick={() => setCategoryAction({ type: 'create', name: '' })}
+                    >
+                      {t('library.newCategory')}
+                    </button>
+                    <button
+                      type="button"
+                      className="toolbar-button"
                       onClick={() =>
-                        setTagFilter((current) =>
-                          current.includes(tag)
-                            ? current.filter((value) => value !== tag)
-                            : [...current, tag],
-                        )
+                        setGroupAction({ type: 'create', group: null, category: null })
                       }
                     >
-                      #{tag}
+                      {t('library.newGroup')}
                     </button>
-                  ))}
-                </fieldset>
-              ) : null}
-              {tags.length > 0 ? (
-                <button type="button" className="text-button" onClick={() => setTagsOpen(true)}>
-                  {t('library.manageTags')}
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-
-          {isImporting ? (
-            <p className="hint" role="status">
-              {t('library.importing')}
-            </p>
-          ) : null}
-          {errorCode ? (
-            <p className="error" role="alert">
-              {errorCode === 'ALREADY_IN_LIBRARY'
-                ? t('library.alreadyInLibrary')
-                : t(`library.errors.${errorCode}`)}
-            </p>
-          ) : null}
-
-          {viewMode !== 'shelves' ? (
-            <ContinueReading
-              items={continueItems}
-              locale={locale}
-              onOpen={(book) => void openReader(book)}
-            />
-          ) : null}
-
-          {books.length === 0 ? (
-            <div className="empty">
-              <p className="empty-title">{t('library.empty')}</p>
-              <p className="hint">{t('library.drop')}</p>
-            </div>
-          ) : (
-            <div className="library-body">
-              {viewMode === 'list' ? (
-                <aside className="library-rail" aria-label={t('library.heading')}>
-                  <p className="rail-title">{t('library.heading')}</p>
-                  <ul className="rail-nav">
-                    {(
-                      [
-                        ['all', 'library.statusAll', statusCounts.all],
-                        ['reading', 'library.statusReading', statusCounts.reading],
-                        ['finished', 'library.statusFinished', statusCounts.finished],
-                        ['unread', 'library.statusUnread', statusCounts.unread],
-                      ] as const
-                    ).map(([value, key, count]) => (
-                      <li key={value}>
-                        <button
-                          type="button"
-                          aria-current={statusFilter === value}
-                          onClick={() => setStatusFilter(value)}
-                        >
-                          {t(key)}
-                          <span className="rail-count">{numberFormat.format(count)}</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                  <p className="rail-note">{t('library.railNote')}</p>
-                </aside>
-              ) : null}
-
-              <div className="library-content">
-                {openGroup && openGroupContent ? (
-                  <GroupView
-                    group={openGroup}
-                    members={openGroupContent.members}
-                    subgroups={openGroupContent.children}
-                    filtering={openGroupContent.filtering}
-                    ancestors={groupAncestors(groups, openGroup.id)}
-                    totalFiles={subtreeStats.get(openGroup.id)?.files ?? 0}
-                    downloadLinksCount={
-                      subtreeBooks(groups, books, openGroup.id).filter(
-                        (book) => isPendingBook(book) && !fileHashes.has(book.hash),
-                      ).length
-                    }
-                    onDownloadLinks={() => void downloadPendingLinks(openGroup)}
-                    locale={locale}
-                    primaryLabelFor={(book) =>
-                      primaryActionLabel(
-                        book,
-                        t,
-                        openingBookId === book.id,
-                        fileHashes.has(book.hash),
-                      )
-                    }
-                    percentFor={(book) => Math.round((readingStates[book.id]?.fraction ?? 0) * 100)}
-                    onBack={() => setOpenGroupId(displayParentId(groups, openGroup))}
-                    onNavigate={(groupId) => setOpenGroupId(groupId)}
-                    onOpenBook={(book) => void openReader(book)}
-                    renderSubgroup={(subgroup) => renderGroupRow(subgroup, false)}
-                    onCreateSubgroup={() =>
-                      setGroupAction({
-                        type: 'create',
-                        group: null,
-                        category: openGroup.category,
-                        parentId: openGroup.id,
-                      })
-                    }
-                    onRename={() =>
-                      setGroupAction({ type: 'rename', group: openGroup, category: null })
-                    }
-                    onAddBooks={() => setAddBooksGroupId(openGroup.id)}
-                    onDelete={() =>
-                      setGroupAction({ type: 'delete', group: openGroup, category: null })
-                    }
-                    onRemoveMember={(book) => void removeBookFromGroupPersisted(book)}
-                    onReorder={(draggedId, targetId) =>
-                      reorderGroupMembers(openGroup, draggedId, targetId)
-                    }
-                  />
-                ) : visibleBooks.length === 0 && !hasVisibleGroups ? (
-                  <div className="empty">
-                    <p className="empty-title">{t('library.noResults')}</p>
                   </div>
-                ) : viewMode === 'shelves' && !isFiltering ? (
-                  <ShelvesView
-                    featured={featuredItem}
-                    featuredIsContinue={continueItems.length > 0}
-                    upNext={upNextItems}
-                    shelves={shelves}
-                    locale={locale}
-                    onOpen={(book) => void openReader(book)}
-                    renderBook={renderShelfCard}
-                  />
-                ) : hasCategories ? (
-                  <div className="book-groups">
-                    {matchedGroups.length > 0 ? (
-                      <ul className={viewMode === 'list' ? 'book-grid is-list' : 'book-grid'}>
-                        {viewMode === 'list'
-                          ? matchedGroups.map((group) => renderGroupRow(group))
-                          : matchedGroups.map((group) => renderGroupCard(group))}
-                      </ul>
-                    ) : null}
-                    {categoryRows.map(({ node, depth }) => {
-                      const collapsed = collapsedGroups.includes(node.key);
-                      // The section is a drag-and-drop target, not a control;
-                      // keyboard and touch users reorder with the move buttons.
-                      // Drops are accepted only between siblings.
-                      return (
-                        // biome-ignore lint/a11y/noStaticElementInteractions: drag-and-drop target
-                        <section
-                          key={node.key}
-                          className="book-group"
-                          data-depth={depth}
-                          style={
-                            depth > 0
-                              ? { marginInlineStart: `calc(${depth} * var(--hamesh-space-3))` }
-                              : undefined
-                          }
-                          onDragOver={(event) => {
-                            if (dragCategory === null || dragCategory === node.path) return;
-                            if (
-                              !siblingCategoryPaths(categoryRoots, node.path).includes(dragCategory)
-                            ) {
-                              return;
+                ) : null}
+                {hasSyncProvider ? (
+                  <button
+                    type="button"
+                    className={
+                      syncState === 'failed' ? 'view-toggle is-sync-failed' : 'view-toggle'
+                    }
+                    disabled={syncState === 'syncing'}
+                    onClick={() => void runLibrarySync()}
+                  >
+                    {syncState === 'syncing'
+                      ? t('library.syncing')
+                      : syncState === 'done'
+                        ? t('library.syncDone')
+                        : syncState === 'failed'
+                          ? t('library.syncFailed')
+                          : t('library.syncNow')}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+
+            {books.length > 0 ? (
+              <div className="library-filters">
+                {tags.length > 0 ? (
+                  <fieldset className="tag-filter" aria-label={t('library.tags')}>
+                    {tags.slice(0, 12).map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        className={tagFilter.includes(tag) ? 'tag-chip is-selected' : 'tag-chip'}
+                        aria-pressed={tagFilter.includes(tag)}
+                        onClick={() =>
+                          setTagFilter((current) =>
+                            current.includes(tag)
+                              ? current.filter((value) => value !== tag)
+                              : [...current, tag],
+                          )
+                        }
+                      >
+                        #{tag}
+                      </button>
+                    ))}
+                  </fieldset>
+                ) : null}
+                {tags.length > 0 ? (
+                  <button type="button" className="text-button" onClick={() => setTagsOpen(true)}>
+                    {t('library.manageTags')}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
+            {isImporting ? (
+              <p className="hint" role="status">
+                {t('library.importing')}
+              </p>
+            ) : null}
+            {errorCode ? (
+              <p className="error" role="alert">
+                {errorCode === 'ALREADY_IN_LIBRARY'
+                  ? t('library.alreadyInLibrary')
+                  : t(`library.errors.${errorCode}`)}
+              </p>
+            ) : null}
+
+            {viewMode !== 'shelves' ? (
+              <ContinueReading
+                items={continueItems}
+                locale={locale}
+                onOpen={(book) => void openReader(book)}
+              />
+            ) : null}
+
+            {books.length === 0 ? (
+              <div className="empty">
+                <p className="empty-title">{t('library.empty')}</p>
+                <p className="hint">{t('library.drop')}</p>
+              </div>
+            ) : (
+              <div className="library-body">
+                {viewMode === 'list' ? (
+                  <aside className="library-rail" aria-label={t('library.heading')}>
+                    <p className="rail-title">{t('library.heading')}</p>
+                    <ul className="rail-nav">
+                      {(
+                        [
+                          ['all', 'library.statusAll', statusCounts.all],
+                          ['reading', 'library.statusReading', statusCounts.reading],
+                          ['finished', 'library.statusFinished', statusCounts.finished],
+                          ['unread', 'library.statusUnread', statusCounts.unread],
+                        ] as const
+                      ).map(([value, key, count]) => (
+                        <li key={value}>
+                          <button
+                            type="button"
+                            aria-current={statusFilter === value}
+                            onClick={() => setStatusFilter(value)}
+                          >
+                            {t(key)}
+                            <span className="rail-count">{numberFormat.format(count)}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="rail-note">{t('library.railNote')}</p>
+                  </aside>
+                ) : null}
+
+                <div className="library-content">
+                  {openGroup && openGroupContent ? (
+                    <GroupView
+                      group={openGroup}
+                      members={openGroupContent.members}
+                      subgroups={openGroupContent.children}
+                      filtering={openGroupContent.filtering}
+                      ancestors={groupAncestors(groups, openGroup.id)}
+                      totalFiles={subtreeStats.get(openGroup.id)?.files ?? 0}
+                      downloadLinksCount={
+                        subtreeBooks(groups, books, openGroup.id).filter(
+                          (book) => isPendingBook(book) && !fileHashes.has(book.hash),
+                        ).length
+                      }
+                      onDownloadLinks={() => void downloadPendingLinks(openGroup)}
+                      locale={locale}
+                      primaryLabelFor={(book) =>
+                        primaryActionLabel(
+                          book,
+                          t,
+                          openingBookId === book.id,
+                          fileHashes.has(book.hash),
+                        )
+                      }
+                      percentFor={(book) =>
+                        Math.round((readingStates[book.id]?.fraction ?? 0) * 100)
+                      }
+                      onBack={() => setOpenGroupId(displayParentId(groups, openGroup))}
+                      onNavigate={(groupId) => setOpenGroupId(groupId)}
+                      onOpenBook={(book) => void openReader(book)}
+                      renderSubgroup={(subgroup) => renderGroupRow(subgroup, false)}
+                      onCreateSubgroup={() =>
+                        setGroupAction({
+                          type: 'create',
+                          group: null,
+                          category: openGroup.category,
+                          parentId: openGroup.id,
+                        })
+                      }
+                      onRename={() =>
+                        setGroupAction({ type: 'rename', group: openGroup, category: null })
+                      }
+                      onAddBooks={() => setAddBooksGroupId(openGroup.id)}
+                      onDelete={() =>
+                        setGroupAction({ type: 'delete', group: openGroup, category: null })
+                      }
+                      onRemoveMember={(book) => void removeBookFromGroupPersisted(book)}
+                      onReorder={(draggedId, targetId) =>
+                        reorderGroupMembers(openGroup, draggedId, targetId)
+                      }
+                    />
+                  ) : visibleBooks.length === 0 && !hasVisibleGroups ? (
+                    <div className="empty">
+                      <p className="empty-title">{t('library.noResults')}</p>
+                    </div>
+                  ) : viewMode === 'shelves' && !isFiltering ? (
+                    <ShelvesView
+                      featured={featuredItem}
+                      featuredIsContinue={continueItems.length > 0}
+                      upNext={upNextItems}
+                      shelves={shelves}
+                      locale={locale}
+                      onOpen={(book) => void openReader(book)}
+                      renderBook={renderShelfCard}
+                    />
+                  ) : hasCategories ? (
+                    <div className="book-groups">
+                      {matchedGroups.length > 0 ? (
+                        <ul className={viewMode === 'list' ? 'book-grid is-list' : 'book-grid'}>
+                          {viewMode === 'list'
+                            ? matchedGroups.map((group) => renderGroupRow(group))
+                            : matchedGroups.map((group) => renderGroupCard(group))}
+                        </ul>
+                      ) : null}
+                      {categoryRows.map(({ node, depth }) => {
+                        const collapsed = collapsedGroups.includes(node.key);
+                        // The section is a drag-and-drop target, not a control;
+                        // keyboard and touch users reorder with the move buttons.
+                        // Drops are accepted only between siblings.
+                        return (
+                          // biome-ignore lint/a11y/noStaticElementInteractions: drag-and-drop target
+                          <section
+                            key={node.key}
+                            className="book-group"
+                            data-depth={depth}
+                            style={
+                              depth > 0
+                                ? { marginInlineStart: `calc(${depth} * var(--hamesh-space-3))` }
+                                : undefined
                             }
-                            event.preventDefault();
-                          }}
-                          onDrop={(event) => {
-                            event.preventDefault();
-                            if (dragCategory === null || dragCategory === node.path) return;
-                            reorderCategoryBefore(dragCategory, node.path);
-                            setDragCategory(null);
-                          }}
-                        >
+                            onDragOver={(event) => {
+                              if (dragCategory === null || dragCategory === node.path) return;
+                              if (
+                                !siblingCategoryPaths(categoryRoots, node.path).includes(
+                                  dragCategory,
+                                )
+                              ) {
+                                return;
+                              }
+                              event.preventDefault();
+                            }}
+                            onDrop={(event) => {
+                              event.preventDefault();
+                              if (dragCategory === null || dragCategory === node.path) return;
+                              reorderCategoryBefore(dragCategory, node.path);
+                              setDragCategory(null);
+                            }}
+                          >
+                            <div className="book-group-header">
+                              <button
+                                type="button"
+                                className="book-group-toggle"
+                                aria-expanded={!collapsed}
+                                draggable
+                                onDragStart={(event) => {
+                                  setDragCategory(node.path);
+                                  event.dataTransfer.effectAllowed = 'move';
+                                  event.dataTransfer.setData('text/plain', node.path);
+                                }}
+                                onDragEnd={() => setDragCategory(null)}
+                                onClick={() => toggleGroup(node.key)}
+                              >
+                                <span className="book-group-chevron" aria-hidden="true">
+                                  {collapsed ? '▸' : '▾'}
+                                </span>
+                                <span dir="auto">{node.name}</span>
+                                <span className="book-group-count">
+                                  {t('library.groupCount', {
+                                    count: node.total + groupsInCategory(node.path).length,
+                                    total: numberFormat.format(
+                                      node.total + groupsInCategory(node.path).length,
+                                    ),
+                                  })}
+                                </span>
+                              </button>
+                              <CategoryActionsMenu
+                                onAddSubcategory={() =>
+                                  setCategoryAction({ type: 'create', name: '', parent: node.path })
+                                }
+                                onAddGroup={
+                                  viewMode !== 'shelves'
+                                    ? () =>
+                                        setGroupAction({
+                                          type: 'create',
+                                          group: null,
+                                          category: node.path,
+                                        })
+                                    : undefined
+                                }
+                                onMoveUp={() => moveCategoryBy(node.path, -1)}
+                                onMoveDown={() => moveCategoryBy(node.path, 1)}
+                                onRename={() =>
+                                  setCategoryAction({ type: 'rename', name: node.path })
+                                }
+                                onDelete={() =>
+                                  setCategoryAction({ type: 'delete', name: node.path })
+                                }
+                              />
+                            </div>
+                            {collapsed ? null : (
+                              <ul
+                                className={viewMode === 'list' ? 'book-grid is-list' : 'book-grid'}
+                              >
+                                {viewMode === 'list'
+                                  ? groupsInCategory(node.path).map((group) =>
+                                      renderGroupRow(group),
+                                    )
+                                  : groupsInCategory(node.path).map((group) =>
+                                      renderGroupCard(group),
+                                    )}
+                                {node.books.map((book) =>
+                                  viewMode === 'list' ? renderBookRow(book) : renderGridCard(book),
+                                )}
+                              </ul>
+                            )}
+                          </section>
+                        );
+                      })}
+                      {uncategorizedGroup ? (
+                        <section key={uncategorizedGroup.key} className="book-group">
                           <div className="book-group-header">
                             <button
                               type="button"
                               className="book-group-toggle"
-                              aria-expanded={!collapsed}
-                              draggable
-                              onDragStart={(event) => {
-                                setDragCategory(node.path);
-                                event.dataTransfer.effectAllowed = 'move';
-                                event.dataTransfer.setData('text/plain', node.path);
-                              }}
-                              onDragEnd={() => setDragCategory(null)}
-                              onClick={() => toggleGroup(node.key)}
+                              aria-expanded={!collapsedGroups.includes(uncategorizedGroup.key)}
+                              onClick={() => toggleGroup(uncategorizedGroup.key)}
                             >
                               <span className="book-group-chevron" aria-hidden="true">
-                                {collapsed ? '▸' : '▾'}
+                                {collapsedGroups.includes(uncategorizedGroup.key) ? '▸' : '▾'}
                               </span>
-                              <span dir="auto">{node.name}</span>
+                              <span dir="auto">{t('library.uncategorized')}</span>
                               <span className="book-group-count">
                                 {t('library.groupCount', {
-                                  count: node.total + groupsInCategory(node.path).length,
+                                  count:
+                                    uncategorizedGroup.books.length + groupsInCategory(null).length,
                                   total: numberFormat.format(
-                                    node.total + groupsInCategory(node.path).length,
+                                    uncategorizedGroup.books.length + groupsInCategory(null).length,
                                   ),
                                 })}
                               </span>
                             </button>
-                            <CategoryActionsMenu
-                              onAddSubcategory={() =>
-                                setCategoryAction({ type: 'create', name: '', parent: node.path })
-                              }
-                              onAddGroup={
-                                viewMode !== 'shelves'
-                                  ? () =>
-                                      setGroupAction({
-                                        type: 'create',
-                                        group: null,
-                                        category: node.path,
-                                      })
-                                  : undefined
-                              }
-                              onMoveUp={() => moveCategoryBy(node.path, -1)}
-                              onMoveDown={() => moveCategoryBy(node.path, 1)}
-                              onRename={() =>
-                                setCategoryAction({ type: 'rename', name: node.path })
-                              }
-                              onDelete={() =>
-                                setCategoryAction({ type: 'delete', name: node.path })
-                              }
-                            />
                           </div>
-                          {collapsed ? null : (
+                          {collapsedGroups.includes(uncategorizedGroup.key) ? null : (
                             <ul className={viewMode === 'list' ? 'book-grid is-list' : 'book-grid'}>
                               {viewMode === 'list'
-                                ? groupsInCategory(node.path).map((group) => renderGroupRow(group))
-                                : groupsInCategory(node.path).map((group) =>
-                                    renderGroupCard(group),
-                                  )}
-                              {node.books.map((book) =>
+                                ? groupsInCategory(null).map((group) => renderGroupRow(group))
+                                : groupsInCategory(null).map((group) => renderGroupCard(group))}
+                              {uncategorizedGroup.books.map((book) =>
                                 viewMode === 'list' ? renderBookRow(book) : renderGridCard(book),
                               )}
                             </ul>
                           )}
                         </section>
-                      );
-                    })}
-                    {uncategorizedGroup ? (
-                      <section key={uncategorizedGroup.key} className="book-group">
-                        <div className="book-group-header">
-                          <button
-                            type="button"
-                            className="book-group-toggle"
-                            aria-expanded={!collapsedGroups.includes(uncategorizedGroup.key)}
-                            onClick={() => toggleGroup(uncategorizedGroup.key)}
-                          >
-                            <span className="book-group-chevron" aria-hidden="true">
-                              {collapsedGroups.includes(uncategorizedGroup.key) ? '▸' : '▾'}
-                            </span>
-                            <span dir="auto">{t('library.uncategorized')}</span>
-                            <span className="book-group-count">
-                              {t('library.groupCount', {
-                                count:
-                                  uncategorizedGroup.books.length + groupsInCategory(null).length,
-                                total: numberFormat.format(
-                                  uncategorizedGroup.books.length + groupsInCategory(null).length,
-                                ),
-                              })}
-                            </span>
-                          </button>
-                        </div>
-                        {collapsedGroups.includes(uncategorizedGroup.key) ? null : (
-                          <ul className={viewMode === 'list' ? 'book-grid is-list' : 'book-grid'}>
-                            {viewMode === 'list'
-                              ? groupsInCategory(null).map((group) => renderGroupRow(group))
-                              : groupsInCategory(null).map((group) => renderGroupCard(group))}
-                            {uncategorizedGroup.books.map((book) =>
-                              viewMode === 'list' ? renderBookRow(book) : renderGridCard(book),
-                            )}
-                          </ul>
-                        )}
-                      </section>
-                    ) : null}
-                  </div>
-                ) : (
-                  <ul className={viewMode === 'list' ? 'book-grid is-list' : 'book-grid'}>
-                    {viewMode === 'list'
-                      ? groupsInCategory(null).map((group) => renderGroupRow(group))
-                      : groupsInCategory(null).map((group) => renderGroupCard(group))}
-                    {matchedGroups.length > 0
-                      ? viewMode === 'list'
-                        ? matchedGroups.map((group) => renderGroupRow(group))
-                        : matchedGroups.map((group) => renderGroupCard(group))
-                      : null}
-                    {visibleBooks.map((book) =>
-                      viewMode === 'list' ? renderBookRow(book) : renderGridCard(book),
-                    )}
-                  </ul>
-                )}
+                      ) : null}
+                    </div>
+                  ) : (
+                    <ul className={viewMode === 'list' ? 'book-grid is-list' : 'book-grid'}>
+                      {viewMode === 'list'
+                        ? groupsInCategory(null).map((group) => renderGroupRow(group))
+                        : groupsInCategory(null).map((group) => renderGroupCard(group))}
+                      {matchedGroups.length > 0
+                        ? viewMode === 'list'
+                          ? matchedGroups.map((group) => renderGroupRow(group))
+                          : matchedGroups.map((group) => renderGroupCard(group))
+                        : null}
+                      {visibleBooks.map((book) =>
+                        viewMode === 'list' ? renderBookRow(book) : renderGridCard(book),
+                      )}
+                    </ul>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {query.trim().length >= 2 && contentMatches.length > 0 ? (
-            <div className="content-matches">
-              <h3>{t('library.contentMatches')}</h3>
-              <ul>
-                {contentMatches.map((match) => {
-                  const matchBook = books.find((item) => item.id === match.bookId);
-                  if (!matchBook) return null;
-                  return (
-                    <li key={`${match.bookId}:${match.section}`}>
-                      <button type="button" onClick={() => void openReader(matchBook)}>
-                        <span className="content-match-title">{matchBook.title}</span>
-                        <span className="content-match-snippet" dir="auto">
-                          {match.snippet}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          ) : null}
-        </section>
+            {query.trim().length >= 2 && contentMatches.length > 0 ? (
+              <div className="content-matches">
+                <h3>{t('library.contentMatches')}</h3>
+                <ul>
+                  {contentMatches.map((match) => {
+                    const matchBook = books.find((item) => item.id === match.bookId);
+                    if (!matchBook) return null;
+                    return (
+                      <li key={`${match.bookId}:${match.section}`}>
+                        <button type="button" onClick={() => void openReader(matchBook)}>
+                          <span className="content-match-title">{matchBook.title}</span>
+                          <span className="content-match-snippet" dir="auto">
+                            {match.snippet}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ) : null}
+          </section>
 
-        <BookOrganizationDialog
-          book={editingBook}
-          categories={categoryChoices}
-          onSave={(organization) => {
-            if (editingBook) saveOrganization(editingBook, organization);
-          }}
-          onClose={() => setEditingBookId(null)}
-        />
-        <TagsDialog
-          open={tagsOpen}
-          tags={tagSummaries}
-          onRename={renameTag}
-          onDelete={deleteTag}
-          onClose={() => setTagsOpen(false)}
-        />
-        <PromptDialog
-          open={categoryAction?.type === 'create'}
-          title={categoryAction?.parent ? t('library.newSubcategory') : t('library.newCategory')}
-          label={t('library.categoryName')}
-          initialValue=""
-          onConfirm={(name) => {
-            if (categoryAction?.type === 'create') {
-              createCategory(name, categoryAction.parent ?? null);
-            }
-            setCategoryAction(null);
-          }}
-          onClose={() => setCategoryAction(null)}
-        />
-        <PromptDialog
-          open={categoryAction?.type === 'rename'}
-          title={t('library.renameCategoryTitle')}
-          label={t('library.categoryName')}
-          initialValue={categoryAction?.name ? categoryName(categoryAction.name) : ''}
-          onConfirm={(name) => {
-            if (categoryAction?.type === 'rename') renameCategory(categoryAction.name, name);
-            setCategoryAction(null);
-          }}
-          onClose={() => setCategoryAction(null)}
-        />
-        <ConfirmDialog
-          open={categoryAction?.type === 'delete'}
-          title={t('library.deleteCategoryTitle')}
-          message={t('library.deleteCategoryBody', { name: categoryAction?.name ?? '' })}
-          confirmLabel={t('library.removeConfirm')}
-          danger
-          onConfirm={() => {
-            if (categoryAction?.type === 'delete') deleteCategory(categoryAction.name);
-            setCategoryAction(null);
-          }}
-          onClose={() => setCategoryAction(null)}
-        />
-        <PromptDialog
-          open={groupAction?.type === 'create'}
-          title={groupAction?.parentId ? t('library.newSubgroup') : t('library.newGroup')}
-          label={t('library.groupName')}
-          initialValue=""
-          onConfirm={(name) => {
-            if (groupAction?.type === 'create') {
-              const parentId = groupAction.parentId ?? null;
-              const parent = parentId ? (groupById.get(parentId) ?? null) : null;
-              const now = Date.now();
-              const created: BookGroupRecord = {
-                id: crypto.randomUUID(),
-                name,
-                category: parent?.category ?? groupAction.category,
-                parentId: parent?.id ?? null,
-                order: [],
-                createdAt: now,
-                updatedAt: now,
-              };
-              void (async () => {
-                await persistGroup(created);
-                // Appending to the parent's order keeps subgroups ordered like
-                // member books; a stale parent id here is harmless.
-                if (parent) {
-                  await persistGroup({
-                    ...parent,
-                    order: withOrderId(parent.order, created.id),
-                    updatedAt: Date.now(),
-                  });
-                }
-              })();
-            }
-            setGroupAction(null);
-          }}
-          onClose={() => setGroupAction(null)}
-        />
-        <PromptDialog
-          open={groupAction?.type === 'rename'}
-          title={t('library.groupRenameTitle')}
-          label={t('library.groupName')}
-          initialValue={groupAction?.group?.name ?? ''}
-          onConfirm={(name) => {
-            if (groupAction?.type === 'rename' && groupAction.group) {
-              void persistGroup({ ...groupAction.group, name, updatedAt: Date.now() });
-            }
-            setGroupAction(null);
-          }}
-          onClose={() => setGroupAction(null)}
-        />
-        <GroupDeleteDialog
-          open={groupAction?.type === 'delete'}
-          group={groupAction?.type === 'delete' ? groupAction.group : null}
-          onConfirm={(mode) => {
-            if (groupAction?.type === 'delete' && groupAction.group) {
-              deleteGroupWithMode(groupAction.group, mode);
-            } else {
+          <BookOrganizationDialog
+            book={editingBook}
+            categories={categoryChoices}
+            onSave={(organization) => {
+              if (editingBook) saveOrganization(editingBook, organization);
+            }}
+            onClose={() => setEditingBookId(null)}
+          />
+          <TagsDialog
+            open={tagsOpen}
+            tags={tagSummaries}
+            onRename={renameTag}
+            onDelete={deleteTag}
+            onClose={() => setTagsOpen(false)}
+          />
+          <PromptDialog
+            open={categoryAction?.type === 'create'}
+            title={categoryAction?.parent ? t('library.newSubcategory') : t('library.newCategory')}
+            label={t('library.categoryName')}
+            initialValue=""
+            onConfirm={(name) => {
+              if (categoryAction?.type === 'create') {
+                createCategory(name, categoryAction.parent ?? null);
+              }
+              setCategoryAction(null);
+            }}
+            onClose={() => setCategoryAction(null)}
+          />
+          <PromptDialog
+            open={categoryAction?.type === 'rename'}
+            title={t('library.renameCategoryTitle')}
+            label={t('library.categoryName')}
+            initialValue={categoryAction?.name ? categoryName(categoryAction.name) : ''}
+            onConfirm={(name) => {
+              if (categoryAction?.type === 'rename') renameCategory(categoryAction.name, name);
+              setCategoryAction(null);
+            }}
+            onClose={() => setCategoryAction(null)}
+          />
+          <ConfirmDialog
+            open={categoryAction?.type === 'delete'}
+            title={t('library.deleteCategoryTitle')}
+            message={t('library.deleteCategoryBody', { name: categoryAction?.name ?? '' })}
+            confirmLabel={t('library.removeConfirm')}
+            danger
+            onConfirm={() => {
+              if (categoryAction?.type === 'delete') deleteCategory(categoryAction.name);
+              setCategoryAction(null);
+            }}
+            onClose={() => setCategoryAction(null)}
+          />
+          <PromptDialog
+            open={groupAction?.type === 'create'}
+            title={groupAction?.parentId ? t('library.newSubgroup') : t('library.newGroup')}
+            label={t('library.groupName')}
+            initialValue=""
+            onConfirm={(name) => {
+              if (groupAction?.type === 'create') {
+                const parentId = groupAction.parentId ?? null;
+                const parent = parentId ? (groupById.get(parentId) ?? null) : null;
+                const now = Date.now();
+                const created: BookGroupRecord = {
+                  id: crypto.randomUUID(),
+                  name,
+                  category: parent?.category ?? groupAction.category,
+                  parentId: parent?.id ?? null,
+                  order: [],
+                  createdAt: now,
+                  updatedAt: now,
+                };
+                void (async () => {
+                  await persistGroup(created);
+                  // Appending to the parent's order keeps subgroups ordered like
+                  // member books; a stale parent id here is harmless.
+                  if (parent) {
+                    await persistGroup({
+                      ...parent,
+                      order: withOrderId(parent.order, created.id),
+                      updatedAt: Date.now(),
+                    });
+                  }
+                })();
+              }
               setGroupAction(null);
+            }}
+            onClose={() => setGroupAction(null)}
+          />
+          <PromptDialog
+            open={groupAction?.type === 'rename'}
+            title={t('library.groupRenameTitle')}
+            label={t('library.groupName')}
+            initialValue={groupAction?.group?.name ?? ''}
+            onConfirm={(name) => {
+              if (groupAction?.type === 'rename' && groupAction.group) {
+                void persistGroup({ ...groupAction.group, name, updatedAt: Date.now() });
+              }
+              setGroupAction(null);
+            }}
+            onClose={() => setGroupAction(null)}
+          />
+          <GroupDeleteDialog
+            open={groupAction?.type === 'delete'}
+            group={groupAction?.type === 'delete' ? groupAction.group : null}
+            onConfirm={(mode) => {
+              if (groupAction?.type === 'delete' && groupAction.group) {
+                deleteGroupWithMode(groupAction.group, mode);
+              } else {
+                setGroupAction(null);
+              }
+            }}
+            onClose={() => setGroupAction(null)}
+          />
+          <BookPickGroupDialog
+            open={pickGroupBookId !== null}
+            book={
+              pickGroupBookId ? (books.find((item) => item.id === pickGroupBookId) ?? null) : null
             }
-          }}
-          onClose={() => setGroupAction(null)}
-        />
-        <BookPickGroupDialog
-          open={pickGroupBookId !== null}
-          book={
-            pickGroupBookId ? (books.find((item) => item.id === pickGroupBookId) ?? null) : null
-          }
-          groups={groups}
-          onPick={(group) => {
-            const book = pickGroupBookId
-              ? (books.find((item) => item.id === pickGroupBookId) ?? null)
-              : null;
-            if (book) void fileBookIntoGroup(book, group);
-            setPickGroupBookId(null);
-          }}
-          onClose={() => setPickGroupBookId(null)}
-        />
-        <GroupAddBooksDialog
-          open={addBooksGroupId !== null}
-          group={addBooksGroupId ? (groupById.get(addBooksGroupId) ?? null) : null}
-          candidates={books.filter((book) => !addBooksGroupId || book.groupId !== addBooksGroupId)}
-          onAdd={(book) => {
-            const group = addBooksGroupId ? groupById.get(addBooksGroupId) : null;
-            if (group) void fileBookIntoGroup(book, group);
-          }}
-          onClose={() => setAddBooksGroupId(null)}
-        />
-        <ConfirmDialog
-          open={removingBook !== null}
-          title={t('library.removeTitle')}
-          message={t('library.removeBody', { title: removingBook?.title ?? '' })}
-          confirmLabel={t('library.removeConfirm')}
-          danger
-          onConfirm={() => {
-            if (removingBook) removeBookAndFile(removingBook);
-            setRemovingBookId(null);
-          }}
-          onClose={() => setRemovingBookId(null)}
-        />
-        <UrlImportDialog
-          open={urlImportOpen}
-          onImport={(url, syncVia) => void handleUrlImport(url, syncVia)}
-          onClose={() => setUrlImportOpen(false)}
-        />
-        <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-        <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
-      </main>
-    </DirectionProvider>
+            groups={groups}
+            onPick={(group) => {
+              const book = pickGroupBookId
+                ? (books.find((item) => item.id === pickGroupBookId) ?? null)
+                : null;
+              if (book) void fileBookIntoGroup(book, group);
+              setPickGroupBookId(null);
+            }}
+            onClose={() => setPickGroupBookId(null)}
+          />
+          <GroupAddBooksDialog
+            open={addBooksGroupId !== null}
+            group={addBooksGroupId ? (groupById.get(addBooksGroupId) ?? null) : null}
+            candidates={books.filter(
+              (book) => !addBooksGroupId || book.groupId !== addBooksGroupId,
+            )}
+            onAdd={(book) => {
+              const group = addBooksGroupId ? groupById.get(addBooksGroupId) : null;
+              if (group) void fileBookIntoGroup(book, group);
+            }}
+            onClose={() => setAddBooksGroupId(null)}
+          />
+          <ConfirmDialog
+            open={removingBook !== null}
+            title={t('library.removeTitle')}
+            message={t('library.removeBody', { title: removingBook?.title ?? '' })}
+            confirmLabel={t('library.removeConfirm')}
+            danger
+            onConfirm={() => {
+              if (removingBook) removeBookAndFile(removingBook);
+              setRemovingBookId(null);
+            }}
+            onClose={() => setRemovingBookId(null)}
+          />
+          <UrlImportDialog
+            open={urlImportOpen}
+            onImport={(url, syncVia) => void handleUrlImport(url, syncVia)}
+            onClose={() => setUrlImportOpen(false)}
+          />
+          <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+          <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+        </main>
+      </DirectionProvider>
+    </BookStatusActionsContext.Provider>
   );
 };

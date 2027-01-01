@@ -1879,6 +1879,57 @@ test('catalog rows, continue strip, filters, and row menu', async ({ page }) => 
   await expect(page.getByRole('dialog', { name: 'Book details' })).toBeVisible();
 });
 
+test('a book read to its last page becomes Finished, and Mark as reading restarts it', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.locator('input[type="file"]').setInputFiles([fixture]);
+  await expect(page.locator('.book-card')).toHaveCount(1);
+  const rail = page.locator('.library-rail');
+  const finished = rail.getByRole('button', { name: /Finished/ });
+  const reading = rail.getByRole('button', { name: /Reading/ });
+  await expect(finished).toContainText('0');
+
+  // Page through to the end. Space turns forward in either direction; a key
+  // pressed mid-animation is ignored, so wait for the paginator each time.
+  await page.locator('.book-card').getByRole('button', { name: 'Read', exact: true }).click();
+  await expect(page.locator('.reader-shell')).toHaveAttribute('data-ready', 'true', {
+    timeout: 15_000,
+  });
+  const atEnd = () =>
+    page.evaluate(
+      () =>
+        (document.querySelector('foliate-view') as { renderer?: { atEnd?: boolean } } | null)
+          ?.renderer?.atEnd === true,
+    );
+  for (let turn = 0; turn < 40 && !(await atEnd()); turn += 1) {
+    await page.keyboard.press('Space');
+    await page.waitForTimeout(350);
+  }
+  expect(await atEnd()).toBe(true);
+  await page.getByRole('button', { name: 'Library' }).click();
+
+  // The last page finished the book: it left Continue and counts as Finished.
+  await expect(finished).toContainText('1');
+  await expect(reading).toContainText('0');
+  await expect(page.locator('.continue-reading')).toHaveCount(0);
+
+  await finished.click();
+  await expect(page.locator('.book-card')).toHaveCount(1);
+  await page.locator('.book-card').getByRole('button', { name: 'Book actions' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Mark as reading' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Mark as finished' })).toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'Mark as reading' }).click();
+  await expect(finished).toContainText('0');
+  await expect(page.locator('.book-card')).toHaveCount(0);
+
+  // An untouched book can be marked finished by hand.
+  await rail.getByRole('button', { name: /All books/ }).click();
+  await page.locator('.book-card').getByRole('button', { name: 'Book actions' }).click();
+  await page.getByRole('menuitem', { name: 'Mark as finished' }).click();
+  await expect(finished).toContainText('1');
+});
+
 test('shelves view features a book and shelves each category', async ({ page }) => {
   await page.goto('/');
   await page.locator('input[type="file"]').setInputFiles([fixture, englishFixture]);

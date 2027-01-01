@@ -60,6 +60,11 @@ interface FoliateRenderer {
   render?(): void;
   /** Repaints the paginator gutter/filter from the document background. */
   setStyles?(styles: string): void;
+  /**
+   * Paginator only: true when no further linear section exists and the
+   * current page is the last one (foliate-js paginator.js `get atEnd`).
+   */
+  readonly atEnd?: boolean;
 }
 
 interface FoliateViewElement extends HTMLElement {
@@ -87,7 +92,7 @@ export interface ReaderViewProps {
   initialLocation?: string | null;
   initialPage?: number | null;
   initialFraction?: number;
-  onProgress?: (state: { locator: Locator | null; fraction: number }) => void;
+  onProgress?: (state: { locator: Locator | null; fraction: number; atEnd: boolean }) => void;
   onClose: () => void;
 }
 
@@ -467,7 +472,10 @@ export const ReaderView = ({
         const fraction = Math.min(1, Math.max(0, detail.fraction));
         lastFractionRef.current = fraction;
         setProgress(fraction);
-        if (locator) onProgressRef.current?.({ locator, fraction });
+        // The paginator knows when the book has no further page (both flows);
+        // the fraction alone never reaches 1 in scrolled mode.
+        const atEnd = viewRef.current?.renderer?.atEnd === true;
+        if (locator) onProgressRef.current?.({ locator, fraction, atEnd });
       }
       if (locator?.kind === 'cfi') lastCfiRef.current = locator.cfi;
       if (detail?.tocItem?.href) setActiveHref(detail.tocItem.href);

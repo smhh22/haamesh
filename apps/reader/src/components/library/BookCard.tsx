@@ -133,6 +133,7 @@ export const BookCard = ({
             {label}
           </button>
           <BookActionsMenu
+            bookId={book.id}
             hasFile={hasFile}
             downloading={downloading}
             disabled={opening || downloading}

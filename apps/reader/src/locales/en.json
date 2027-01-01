@@ -156,6 +156,8 @@
     "groupCurrent": "current group",
     "groupAddTo": "Add to group…",
     "groupRemoveBook": "Remove from this group",
+    "markFinished": "Mark as finished",
+    "markReading": "Mark as reading",
     "groupBack": "Back",
     "groupBreadcrumb": "Group location",
     "groupReorderHint": "drag rows by the grip to reorder",
@@ -442,7 +444,8 @@
       "NETWORK": "Could not reach the server.",
       "NOT_FOUND": "The remote folder was not found.",
       "UNKNOWN": "The sync round failed.",
-      "SCHEMA": "This storage was written by a newer version of Hāmesh. Update the app, then sync again."
+      "SCHEMA": "This storage was written by a newer version of Hāmesh. Update the app, then sync again.",
+      "FOLDER_PICK_FAILED": "The folder could not be opened. Try again."
     },
     "sftpKeyFileChoose": "Choose key file…",
     "sftpKeyFilePicked": "Key file loaded — save to store it",
@@ -499,6 +502,7 @@
     "checkUpdates": "Check for updates",
     "upToDate": "You are up to date.",
     "checkFailed": "Couldn't check for updates. Check your connection.",
+    "updatesExternal": "This build gets updates from the Hāmesh releases page; there is nothing to check here.",
     "updateAvailable": "Version {{version}} is available.",
     "about": "About",
     "aboutText": "Hāmesh (هامش) — a local-first ebook reader. Your library stays on your device; sync only uses storage you own. MIT licensed.",
